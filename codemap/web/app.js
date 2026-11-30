@@ -126,6 +126,8 @@ const state = {
   searchActiveIndex: -1,
   theme: "light",
   graph: null,
+  didInitialFit: false,
+  pendingInitialFocusId: null,
 };
 
 // ── DOM References ───────────────────────────────────────────────────────
@@ -644,7 +646,13 @@ function initForceGraph() {
     .cooldownTicks(160)
     .onEngineStop(() => {
       // Fit once after the first layout settles; later re-layouts keep the user's view.
-      if (!state.didInitialFit && state.graph) {
+      if (state.pendingInitialFocusId) {
+        const targetId = state.pendingInitialFocusId;
+        state.pendingInitialFocusId = null;
+        if (state.selectedId === targetId) {
+          focusOnNode(targetId);
+        }
+      } else if (!state.didInitialFit && state.graph) {
         state.didInitialFit = true;
         state.graph.zoomToFit(400, 60);
       }
@@ -771,12 +779,48 @@ function focusOnNode(nodeId) {
   }
 }
 
+function getNodeIdFromHash() {
+  const raw = window.location.hash;
+  if (!raw || raw.length <= 1) return null;
+  try {
+    return decodeURIComponent(raw.slice(1));
+  } catch (_) {
+    return null;
+  }
+}
+
+function syncHash(nodeId) {
+  const nextHash = nodeId ? `#${encodeURIComponent(nodeId)}` : "";
+  if (window.location.hash === nextHash) return;
+  const nextUrl = window.location.pathname + window.location.search + nextHash;
+  try {
+    window.history.replaceState(null, "", nextUrl);
+  } catch (_) {
+    // Ignore restricted-origin history errors (e.g. file://)
+  }
+}
+
+function applyHash(isInitial = false) {
+  const id = getNodeIdFromHash();
+  if (id && state.nodeById.has(id)) {
+    selectNode(id, { focus: true, expandAncestors: true });
+    return true;
+  }
+  if (!isInitial && !id && state.selectedId) {
+    selectNode(null, { updateHash: false });
+  }
+  return false;
+}
+
 function selectNode(nodeId, options = {}) {
-  const { focus = false, expandAncestors = false } = options;
+  const { focus = false, expandAncestors = false, updateHash = true } = options;
 
   if (!nodeId || !state.nodeById.has(nodeId)) {
     state.selectedId = null;
     dom.sidePanel.hidden = true;
+    if (updateHash) {
+      syncHash(null);
+    }
     triggerRedraw();
     return;
   }
@@ -789,6 +833,9 @@ function selectNode(nodeId, options = {}) {
   }
 
   state.selectedId = nodeId;
+  if (updateHash) {
+    syncHash(nodeId);
+  }
   const node = state.nodeById.get(nodeId);
   renderSidePanel(node);
   dom.sidePanel.hidden = false;
@@ -1337,6 +1384,13 @@ function bindControls() {
     }
   });
 
+  // Deep-link hash navigation
+  window.addEventListener("hashchange", () => {
+    if (state.raw) {
+      applyHash(false);
+    }
+  });
+
   // Live light/dark theme tracking
   const colorScheme = window.matchMedia("(prefers-color-scheme: dark)");
   state.theme = colorScheme.matches ? "dark" : "light";
@@ -1355,9 +1409,14 @@ async function init() {
     indexGraph(data);
     renderLegend();
     resetToDepth2();
-    setTimeout(() => {
-      if (state.graph) state.graph.zoomToFit(450, 60);
-    }, 350);
+    if (applyHash(true)) {
+      state.didInitialFit = true;
+      state.pendingInitialFocusId = state.selectedId;
+    } else {
+      setTimeout(() => {
+        if (state.graph) state.graph.zoomToFit(450, 60);
+      }, 350);
+    }
   } catch (err) {
     dom.graphStatus.textContent = `Error loading graph: ${err.message}`;
   }
