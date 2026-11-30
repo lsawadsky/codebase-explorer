@@ -63,7 +63,7 @@ Edge: `{"source": id, "target": id, "kind": "contains" | "imports" | "calls" | "
 - `contains`: parent → child, for every node except the root.
 - `imports`: file → file. Python `import`/`from` statements resolved to a file in the repo (module or package `__init__.py`); C/C++ `#include "..."` resolved relative to the including file, then the repo root.
 - `inherits`: class → class (Python bases; C++ base clauses). It is resolved by simple name only when that name is unique among class/struct nodes.
-- `calls`: function/method → function/method. Calls are resolved by simple name only when that name is unique among function/method nodes. One edge per pair, no self-loops.
+- `calls`: function/method → function/method. Bare calls match a unique non-method function by simple name, preferring the caller's file. Python `self.foo()` and `cls.foo()`, and C++ `this->foo()` and bare calls in methods, look for a unique method on the same class or its resolved bases first. Bare C++ calls can fall back to non-method functions when no member matches. Other receivers must name an imported repo module with a unique top-level function of that name. Constructors, ambiguous targets, and self-loops are omitted, with one edge per pair.
 
 Skipped: everything matched by `.gitignore` (root and nested), `.git/`, `.codemap/`, and common vendored dirs (`node_modules`, `.venv`, `venv`, `__pycache__`, `build`, `dist`). Dirs that end up containing no files are dropped. Unsupported files still become file nodes with `language: null` and no symbols.
 

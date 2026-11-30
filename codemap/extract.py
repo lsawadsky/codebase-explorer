@@ -29,7 +29,14 @@ CALLABLE_KINDS = {"function", "method"}
 @dataclass(frozen=True)
 class Import:
     module: str
-    names: tuple[str, ...] = ()
+    name: str | None = None
+    alias: str | None = None
+
+
+@dataclass(frozen=True)
+class Call:
+    name: str
+    receiver: tuple[str, ...] = ()
 
 
 @dataclass(eq=False)
@@ -40,7 +47,7 @@ class Symbol:
     signature: str
     parent: "Symbol | None"
     bases: list[str] = field(default_factory=list)
-    calls: set[str] = field(default_factory=set)
+    calls: set[Call] = field(default_factory=set)
 
     @property
     def name(self) -> str:
@@ -101,6 +108,18 @@ def _import_name(node: Node) -> str:
     if node.type == "import_prefix":
         return "." * _text(node).count(".")
     return _text(node)
+
+
+def _python_receiver(node: Node | None) -> tuple[str, ...]:
+    if node is not None:
+        if node.type == "identifier":
+            return (_text(node),)
+        if node.type == "attribute":
+            prefix = _python_receiver(node.child_by_field_name("object"))
+            attribute = node.child_by_field_name("attribute")
+            if prefix and attribute:
+                return (*prefix, _text(attribute))
+    return ()
 
 
 def _cpp_parts(node: Node) -> tuple[str, ...]:
@@ -200,10 +219,24 @@ class _Extractor:
             self.visit(child, parent)
 
     def record_call(self, node: Node, parent: Symbol | None):
-        if parent and parent.kind in CALLABLE_KINDS:
-            name = _simple_name(node.child_by_field_name("function"))
-            if name:
-                parent.calls.add(name)
+        if parent is None or parent.kind not in CALLABLE_KINDS:
+            return
+        callee = node.child_by_field_name("function")
+        while callee is not None and callee.type == "parenthesized_expression":
+            callee = next((child for child in callee.named_children if not child.is_extra), None)
+        if callee is None or not (name := _simple_name(callee)):
+            return
+        if callee.type in {"identifier", "template_function"}:
+            parent.calls.add(Call(name))
+        elif callee.type == "attribute":
+            receiver = _python_receiver(callee.child_by_field_name("object"))
+            if receiver:
+                parent.calls.add(Call(name, receiver))
+        elif callee.type == "field_expression":
+            receiver = callee.child_by_field_name("argument")
+            operator = callee.child_by_field_name("operator")
+            if receiver and receiver.type == "this" and operator and operator.type == "->":
+                parent.calls.add(Call(name, ("this",)))
 
     def python(self, node: Node, parent: Symbol | None, wrapper: Node | None):
         if node.type == "decorated_definition":
@@ -224,13 +257,17 @@ class _Extractor:
                 if bases:
                     enclosing.bases = [name for base in bases.named_children if (name := _simple_name(base))]
                 parent = enclosing
-        elif node.type == "import_statement":
-            self.result.imports.extend(Import(_import_name(name)) for name in node.children_by_field_name("name"))
-        elif node.type == "import_from_statement":
+        elif node.type in {"import_statement", "import_from_statement"}:
             module = node.child_by_field_name("module_name")
-            if module:
-                names = tuple(_import_name(name) for name in node.children_by_field_name("name"))
-                self.result.imports.append(Import(_import_name(module), names))
+            names = node.children_by_field_name("name")
+            for name in names:
+                alias = name.child_by_field_name("alias")
+                alias_name = _text(alias) if alias else None
+                imported = _import_name(name)
+                ref = Import(_import_name(module), imported, alias_name) if module else Import(imported, alias=alias_name)
+                self.result.imports.append(ref)
+            if module and not names:
+                self.result.imports.append(Import(_import_name(module), "*"))
         elif node.type == "call":
             self.record_call(node, parent)
         self.children(node, parent)

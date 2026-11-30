@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 import posixpath
 from tempfile import NamedTemporaryFile
 
-from codemap.extract import CALLABLE_KINDS, Import, extract
+from codemap.extract import Import, extract
 from codemap.walk import walk_files
 
 
@@ -44,7 +44,8 @@ def _unique_names(nodes, kinds):
     return {name: ids[0] for name, ids in by_name.items() if len(ids) == 1}
 
 
-def _python_targets(ref: Import, path: str, files: set[str], root_name: str):
+def _python_import(ref: Import, path: str, files: set[str], root_name: str):
+    """Return the import edge target and, for module imports, the receiver it binds."""
     module = ref.module.lstrip(".")
     levels = len(ref.module) - len(module)
     parts = tuple(module.split(".")) if module else ()
@@ -52,7 +53,7 @@ def _python_targets(ref: Import, path: str, files: set[str], root_name: str):
         package = PurePosixPath(path).parent.parts
         ascent = levels - 1
         if ascent > len(package):
-            return
+            return None, ()
         candidates = [package[:len(package) - ascent] + parts]
     else:
         candidates = [parts, ("src", *parts)]
@@ -70,13 +71,13 @@ def _python_targets(ref: Import, path: str, files: set[str], root_name: str):
                 return module_file
         return None
 
-    base_target = find(candidates)
-    if not ref.names and base_target:
-        yield base_target
-    for name in ref.names:
-        target = find([(*candidate, *name.split(".")) for candidate in candidates]) or base_target
+    if ref.name is None:
+        return find(candidates), (ref.alias,) if ref.alias else parts
+    if ref.name != "*":
+        target = find([(*candidate, ref.name) for candidate in candidates])
         if target:
-            yield target
+            return target, (ref.alias or ref.name,)
+    return find(candidates), ()
 
 
 def _include_target(ref: Import, path: str, files: set[str]) -> str | None:
@@ -88,6 +89,66 @@ def _include_target(ref: Import, path: str, files: set[str]) -> str | None:
     return None
 
 
+def _method_candidates(owner, name, methods, bases):
+    """Search each base branch until a class declares the name."""
+    pending = [owner]
+    visited = set()
+    candidates = []
+    while pending:
+        owner = pending.pop()
+        if owner in visited:
+            continue
+        visited.add(owner)
+        if matches := methods.get((owner, name)):
+            candidates.extend(matches)
+        else:
+            pending.extend(bases.get(owner, ()))
+    return candidates
+
+
+def _call_links(nodes, symbols, method_owners, bases, module_bindings):
+    functions = defaultdict(list)
+    local_functions = defaultdict(list)
+    top_level = defaultdict(list)
+    methods = defaultdict(list)
+    for symbol_id, symbol in symbols.items():
+        node = nodes[symbol_id]
+        if node["kind"] == "function":
+            path = node["path"]
+            functions[symbol.name].append(symbol_id)
+            local_functions[path, symbol.name].append(symbol_id)
+            if node["parent"] == path:
+                top_level[path, symbol.name].append(symbol_id)
+        elif owner := method_owners.get(symbol_id):
+            methods[owner, symbol.name].append(symbol_id)
+
+    for symbol_id, symbol in symbols.items():
+        node = nodes[symbol_id]
+        path = node["path"]
+        cpp_method = node["language"] == "cpp" and node["kind"] == "method"
+        owner = method_owners.get(symbol_id)
+        for call in symbol.calls:
+            if call.receiver:
+                if (node["language"] == "python" and call.receiver in {("self",), ("cls",)}
+                        and owner):
+                    candidates = _method_candidates(owner, call.name, methods, bases)
+                elif cpp_method and call.receiver == ("this",):
+                    candidates = _method_candidates(owner, call.name, methods, bases)
+                else:
+                    targets = module_bindings.get((path, call.receiver), ())
+                    candidates = top_level.get((next(iter(targets)), call.name), ()) if len(targets) == 1 else ()
+            else:
+                candidates = _method_candidates(owner, call.name, methods, bases) if cpp_method else ()
+                if not candidates:
+                    candidates = local_functions.get((path, call.name)) or functions.get(call.name, ())
+            if len(candidates) == 1 and candidates[0] != symbol_id:
+                target = candidates[0]
+                target_owner = method_owners.get(target)
+                if target_owner and nodes[target]["language"] == "cpp" and nodes[target_owner]["name"] == call.name:
+                    continue  # Constructors are not ordinary calls.
+                yield symbol_id, target, "calls"
+
+
 def build_graph(repo: Path, previous: dict | None = None) -> dict:
     """Build a fresh graph, carrying descriptions forward by node ID."""
     repo = repo.resolve()
@@ -95,8 +156,9 @@ def build_graph(repo: Path, previous: dict | None = None) -> dict:
     children = defaultdict(list)
     imports = {}
     symbols = {}
-    cpp_types = set()
+    cpp_types = defaultdict(list)
     pending_methods = {}
+    method_owners = {}
 
     def add(node):
         nodes[node["id"]] = node
@@ -128,7 +190,7 @@ def build_graph(repo: Path, previous: dict | None = None) -> dict:
             if symbol.kind in TYPE_KINDS | {"namespace"}:
                 scopes.setdefault(symbol.qualified, symbol)
             if result.language == "cpp" and symbol.kind in TYPE_KINDS:
-                cpp_types.add(symbol.qualified)
+                cpp_types[symbol.qualified].append(symbol_ids[symbol])
 
         for symbol in result.symbols:
             symbol_id = symbol_ids[symbol]
@@ -139,6 +201,8 @@ def build_graph(repo: Path, previous: dict | None = None) -> dict:
             kind = symbol.kind
             if kind == "function" and parent and parent.kind in TYPE_KINDS:
                 kind = "method"
+            if kind == "method" and parent and parent.kind in TYPE_KINDS:
+                method_owners[symbol_id] = symbol_ids[parent]
             if result.language == "cpp" and kind == "function" and scope and (
                 parent is None or parent.qualified != scope
             ):
@@ -152,6 +216,8 @@ def build_graph(repo: Path, previous: dict | None = None) -> dict:
     for symbol_id, scope in pending_methods.items():
         if scope in cpp_types:
             nodes[symbol_id]["kind"] = "method"
+            if len(cpp_types[scope]) == 1:
+                method_owners[symbol_id] = cpp_types[scope][0]
 
     edges = []
     old_nodes = {node["id"]: node for node in previous["nodes"]} if previous else {}
@@ -167,19 +233,24 @@ def build_graph(repo: Path, previous: dict | None = None) -> dict:
 
     files = set(imports)
     classes = _unique_names(nodes.values(), TYPE_KINDS)
-    callables = _unique_names(nodes.values(), CALLABLE_KINDS)
+    bases = defaultdict(list)
+    module_bindings = defaultdict(set)
     links = set()
     for path, references in imports.items():
         for ref in references:
             if nodes[path]["language"] == "python":
-                links.update((path, target, "imports") for target in _python_targets(ref, path, files, repo.name))
+                target, receiver = _python_import(ref, path, files, repo.name)
+                if target:
+                    links.add((path, target, "imports"))
+                if receiver:
+                    module_bindings[path, receiver].add(target)
             elif target := _include_target(ref, path, files):
                 links.add((path, target, "imports"))
     for symbol_id, symbol in symbols.items():
         if symbol.kind in TYPE_KINDS:
-            links.update((symbol_id, classes[name], "inherits") for name in symbol.bases if name in classes)
-        links.update((symbol_id, callables[name], "calls") for name in symbol.calls
-                     if name in callables and callables[name] != symbol_id)
+            bases[symbol_id].extend(classes[name] for name in symbol.bases if name in classes)
+            links.update((symbol_id, target, "inherits") for target in bases[symbol_id])
+    links.update(_call_links(nodes, symbols, method_owners, bases, module_bindings))
     edges.extend(_edge(*link) for link in sorted(links))
 
     return {

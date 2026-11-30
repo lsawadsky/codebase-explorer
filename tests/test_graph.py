@@ -162,6 +162,87 @@ def test_c_and_cpp_symbols_and_links(tmp_path):
                                      (f"{engine}.tick", "engine.cpp::outer.inner.produce")}
 
 
+def test_python_calls_respect_receivers_and_prefer_local_functions(tmp_path):
+    write(tmp_path, "pkg/__init__.py", "")
+    write(tmp_path, "pkg/helpers.py",
+          "def shared(): pass\ndef unique(): pass\ndef dotted(): pass\n"
+          "class Remote:\n    def hidden(self): pass\n"
+          "def outer():\n    def nested(): pass\n")
+    write(tmp_path, "pkg/other.py",
+          "def shared(): pass\ndef ambiguous(): pass\n"
+          "class Other:\n    def run(self): pass\n    def inherited(self): pass\n")
+    write(tmp_path, "pkg/extra.py", "def ambiguous(): pass\n")
+    write(tmp_path, "pkg/worker.py",
+          "import pkg.helpers\n"
+          "import pkg.other as other\n"
+          "from . import helpers as tools\n"
+          "from .helpers import shared as imported_function\n"
+          "import external as external_module\n"
+          "def shared(): pass\n"
+          "def nested(): pass\n"
+          "def dispatch(args):\n"
+          "    args.run(args); run(); args.unique(); shared(); unique(); ambiguous()\n"
+          "    pkg.helpers.dotted(); tools.shared(); other.shared(); tools.hidden(); tools.nested()\n"
+          "    imported_function.unique(); external_module.unique(); Worker()\n"
+          "    tools.shared()\n"
+          "class Base:\n"
+          "    def run(self): pass\n"
+          "    def inherited(self): pass\n"
+          "class Worker(Base):\n"
+          "    def run(self): pass\n"
+          "    def work(self): self.run(); self.inherited(); self.work()\n"
+          "    @classmethod\n"
+          "    def build(cls): cls.run(); cls.inherited()\n")
+    worker = "pkg/worker.py::Worker"
+    dispatch = "pkg/worker.py::dispatch"
+    assert links(build_graph(tmp_path), "calls") == {
+        (dispatch, "pkg/worker.py::shared"),
+        (dispatch, "pkg/helpers.py::unique"),
+        (dispatch, "pkg/helpers.py::dotted"),
+        (dispatch, "pkg/helpers.py::shared"),
+        (dispatch, "pkg/other.py::shared"),
+        (f"{worker}.work", f"{worker}.run"),
+        (f"{worker}.work", "pkg/worker.py::Base.inherited"),
+        (f"{worker}.build", f"{worker}.run"),
+        (f"{worker}.build", "pkg/worker.py::Base.inherited"),
+    }
+
+
+def test_cpp_calls_respect_same_class_and_resolved_bases(tmp_path):
+    write(tmp_path, "device.hpp",
+          "struct Base { void inherited() {} void select() {} };\n"
+          "struct Device : Base {\n"
+          "    Device() {}\n"
+          "    void select() {}\n"
+          "    void action() {}\n"
+          "    void explicit_call() {}\n"
+          "    void overloaded();\n"
+          "    void overloaded(int value);\n"
+          "    void run(Device* peer);\n"
+          "};\n"
+          "struct Other { void action() {} void inherited() {} };\n")
+    write(tmp_path, "device.cpp",
+          '#include "device.hpp"\n'
+          "void action() {}\n"
+          "void fallback() {}\n"
+          "void overloaded() {}\n"
+          "void Device::run(Device* peer) {\n"
+          "    this->explicit_call(); action(); select(); inherited();\n"
+          "    fallback(); peer->action(); peer->fallback(); this->fallback(); overloaded();\n"
+          "    Device(); run(peer);\n"
+          "}\n"
+          "void standalone(Device* peer) { peer->action(); action(); }\n")
+    run = "device.cpp::Device.run"
+    assert links(build_graph(tmp_path), "calls") == {
+        (run, "device.hpp::Device.action"),
+        (run, "device.hpp::Device.explicit_call"),
+        (run, "device.hpp::Device.select"),
+        (run, "device.hpp::Base.inherited"),
+        (run, "device.cpp::fallback"),
+        ("device.cpp::standalone", "device.cpp::action"),
+    }
+
+
 def test_cli_describe_rescan_todo_and_show(tmp_path, capsys, monkeypatch):
     monkeypatch.chdir(tmp_path)
     source = "def parse():\n    return 1\n\ndef unchanged(): pass\n"
