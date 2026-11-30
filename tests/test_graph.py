@@ -102,7 +102,7 @@ def test_python_symbols_and_links(tmp_path):
     assert nodes[inner]["kind"] == "function"
     assert nodes[inner]["parent"] == run
     assert "pkg/worker.py::repeated#2" in nodes
-    ordering = [node["id"] for node in todo(graph)]
+    ordering = [node["id"] for node in todo(graph, by_file=False)]
     assert ordering.index(inner) < ordering.index(run) < ordering.index(worker) < ordering.index("pkg/sub/deep.py")
     assert links(graph, "imports") == {
         ("pkg/__init__.py", "pkg/base.py"), ("pkg/worker.py", "pkg/base.py"),
@@ -253,7 +253,7 @@ def test_cli_describe_rescan_todo_and_show(tmp_path, capsys, monkeypatch):
     graph = load_graph(Path("."))
     original_hash = index(graph)["code.py::parse"]["hash"]
     monkeypatch.setattr(sys, "stdin", StringIO("Parse a value.\n"))
-    assert main(["describe", "code.py::parse", "-"]) == 0
+    assert main(["describe", "code.py::parse", "--repo", str(tmp_path), "-"]) == 0
     assert main(["describe", "code.py::unchanged", "Unchanged."]) == 0
     assert main(["describe", ".", "Root description."]) == 0
     assert main(["todo", "--limit", "1"]) == 0

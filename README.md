@@ -15,7 +15,7 @@ Status: working prototype (Python, C, C++).
 ```sh
 pip install -e .                   # from a clone of this repo
 codemap scan path/to/repo          # extract the graph into path/to/repo/.codemap/graph.json
-codemap todo --repo path/to/repo   # nodes still needing a description, deepest first
+codemap todo --repo path/to/repo   # nodes still needing a description, grouped by file
 codemap show ID --repo path/to/repo
 codemap describe ID "text" --repo path/to/repo
 codemap serve --repo path/to/repo  # open the viewer at http://127.0.0.1:8765

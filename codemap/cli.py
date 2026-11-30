@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 import webbrowser
 
-from codemap.graph import describe, find_node, load_graph, read_source, scan, status, todo
+from codemap.graph import describe, describe_batch, find_node, load_graph, read_source, scan, status, todo
 from codemap.server import make_server
 
 
@@ -26,12 +26,21 @@ def _scan(args):
 
 
 def _todo(args):
-    pending = todo(load_graph(args.repo))[:args.limit]
+    pending = todo(load_graph(args.repo), by_file=args.by_file)[:args.limit]
     if args.json:
         print(json.dumps(pending, indent=2))
     else:
         for node in pending:
             print(f"{node['id']}\t{node['kind']}\t{node['status']}")
+
+
+def _line_range(value):
+    first, _, last = value.partition("-")
+    if first.isdecimal() and last.isdecimal():
+        start, end = int(first), int(last)
+        if 1 <= start <= end:
+            return start, end
+    raise argparse.ArgumentTypeError("expected A-B with 1 <= A <= B")
 
 
 def _show(args):
@@ -41,10 +50,13 @@ def _show(args):
     edges = [edge for edge in graph["edges"] if edge["kind"] != "contains"
              and args.id in (edge["source"], edge["target"])]
     source = None
-    if node["span"] is not None:
-        source = read_source(args.repo, node, 400 if node["kind"] == "file" else None)
-        if source["end"] < node["span"][1]:
-            source["note"] = "Source capped at 400 lines."
+    if node["span"] is not None or args.lines is not None:
+        limit = 400 if node["kind"] == "file" and args.lines is None else None
+        source = read_source(args.repo, node, limit, line_range=args.lines)
+        if limit is not None and source["end"] < node["span"][1]:
+            next_start = source["end"] + 1
+            next_end = min(node["span"][1], source["end"] + limit)
+            source["note"] = f"Source capped at {limit} lines. Use --lines {next_start}-{next_end} for the next page."
 
     if args.json:
         print(json.dumps({"node": node, "source": source, "children": children, "edges": edges}, indent=2))
@@ -67,8 +79,29 @@ def _show(args):
 
 
 def _describe(args):
-    description = sys.stdin.read() if args.text == "-" else args.text
-    describe(args.repo, args.id, description)
+    if not args.batch:
+        description = sys.stdin.read() if args.text == "-" else args.text
+        describe(args.repo, args.id, description)
+        return 0
+
+    descriptions = {}
+    for number, line in enumerate(sys.stdin, start=1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"Invalid JSON on stdin line {number}: {error.msg}") from error
+        if not isinstance(record, dict) or not all(
+            isinstance(record.get(field), str) for field in ("id", "description")
+        ):
+            raise ValueError(f"Expected string 'id' and 'description' on stdin line {number}")
+        descriptions[record["id"]] = record["description"]
+
+    unknown = describe_batch(args.repo, descriptions)
+    for node_id in unknown:
+        print(f"codemap: Unknown node: {node_id}", file=sys.stderr)
+    return int(bool(unknown))
 
 
 def _serve(args):
@@ -95,17 +128,22 @@ def main(argv: list[str] | None = None) -> int:
     todo_parser = commands.add_parser("todo", help="List nodes needing descriptions")
     todo_parser.add_argument("--limit", type=int)
     todo_parser.add_argument("--json", action="store_true")
-    todo_parser.set_defaults(run=_todo)
+    order = todo_parser.add_mutually_exclusive_group()
+    order.add_argument("--by-file", dest="by_file", action="store_true", help="Group by file (default)")
+    order.add_argument("--by-depth", dest="by_file", action="store_false", help="List all symbols before files")
+    todo_parser.set_defaults(run=_todo, by_file=True)
 
     show_parser = commands.add_parser("show", help="Show a node and its source")
     show_parser.add_argument("id")
+    show_parser.add_argument("--lines", type=_line_range, metavar="A-B", help="Show a file-relative line range")
     show_parser.add_argument("--json", action="store_true")
     show_parser.set_defaults(run=_show)
 
     describe_parser = commands.add_parser("describe", help="Record a node description")
-    describe_parser.add_argument("id")
-    describe_parser.add_argument("text")
-    describe_parser.set_defaults(run=_describe)
+    describe_parser.add_argument("id", nargs="?", metavar="ID")
+    describe_parser.add_argument("text", nargs="?", metavar="TEXT")
+    describe_parser.add_argument("--batch", action="store_true", help="Read descriptions as JSON lines from stdin")
+    describe_parser.set_defaults(run=_describe, command="describe")
 
     serve_parser = commands.add_parser("serve", help="Serve the local viewer")
     serve_parser.add_argument("--port", type=int, default=8765)
@@ -115,14 +153,23 @@ def main(argv: list[str] | None = None) -> int:
     for command in (todo_parser, show_parser, describe_parser, serve_parser):
         command.add_argument("--repo", type=Path, default=Path("."))
 
-    args = parser.parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["describe"]:
+        # Keep supporting --repo between ID and TEXT when both positionals are optional.
+        args = describe_parser.parse_intermixed_args(argv[1:])
+    else:
+        args = parser.parse_args(argv)
     if args.command == "todo" and args.limit is not None and args.limit < 0:
         todo_parser.error("--limit must be nonnegative")
+    if args.command == "describe":
+        if args.batch and (args.id is not None or args.text is not None):
+            describe_parser.error("--batch takes no positional arguments")
+        if not args.batch and (args.id is None or args.text is None):
+            describe_parser.error("provide ID and TEXT or use --batch")
     if args.command == "serve" and not 0 <= args.port <= 65535:
         serve_parser.error("--port must be between 0 and 65535")
     try:
-        args.run(args)
+        return args.run(args) or 0
     except (OSError, ValueError) as error:
         print(f"codemap: {error}", file=sys.stderr)
         return 1
-    return 0

@@ -69,9 +69,10 @@ Skipped: everything matched by `.gitignore` (root and nested), `.git/`, `.codema
 
 ### CLI (`codemap`)
 - `codemap scan [REPO=.]`: writes `REPO/.codemap/graph.json` and prints counts: nodes by kind, edges by kind, and how many nodes are stale/undescribed.
-- `codemap todo [--repo .] [--limit N] [--json]`: lists nodes needing a description (`description` is null, or `hash != described_hash`), **deepest first** (symbols before files before dirs; children before parents). Each line shows `id<TAB>kind<TAB>status(missing|stale)`.
-- `codemap show ID [--repo .] [--json]`: prints the node's fields, its source text (for files, capped at 400 lines with a note), its children with their descriptions, and its cross-link edges in and out.
+- `codemap todo [--repo .] [--limit N] [--json] [--by-file | --by-depth]` lists nodes needing a description (`description` is null or `hash != described_hash`). The default `--by-file` groups each file's symbols before its file node and puts children before parents. It orders files by directory depth, deepest first, then lists directories deepest first. `--by-depth` lists all symbols, then all files, then all directories, each group deepest first. Both modes break depth ties by ID (by file ID when ordering file groups). `--limit` applies after sorting. Text output uses `id<TAB>kind<TAB>status`, and `--json` emits an array of objects with those three fields in the same order. Status is `missing` or `stale`.
+- `codemap show ID [--repo .] [--json] [--lines A-B]` prints the node's fields, its source text, its children with their descriptions, and its cross-link edges in and out. Without `--lines`, file source is capped at 400 lines and includes a note with the next range. `--lines` uses inclusive, positive, file-relative line numbers in both output formats and shows the part of the range within the node's source span, with no 400-line cap. A range that misses the span or asks for directory source is an error.
 - `codemap describe ID TEXT [--repo .]`: sets `description = TEXT` and `described_hash = hash`. `TEXT` may be `-` to read from stdin.
+- `codemap describe --batch [--repo .]` reads one JSON object per nonblank stdin line, each with string `id` and `description` fields. The last description for a repeated ID wins. Malformed input fails before any update. The command applies all known IDs in one locked load and save, reports unknown IDs to stderr, and exits nonzero if any ID was unknown. A batch without known IDs needs no save.
 - `codemap serve [--repo .] [--port 8765] [--no-open]`: binds 127.0.0.1 and serves the viewer.
 
 ### HTTP API (served by `codemap serve`)
@@ -84,8 +85,4 @@ Skipped: everything matched by `.gitignore` (root and nested), `.git/`, `.codema
 - Learning features: personal notes per node, guided tours, quizzes.
 - More languages.
 - Obsidian vault export.
-- CLI friction found while dogfooding the skill:
-  - `todo --by-file`: group a file's symbols together while keeping children before parents.
-  - `show --lines A-B`: page through files over 400 lines.
-  - `describe --batch`: take many descriptions at once (JSON or TSV on stdin) and save them in one locked write.
 - Viewer: deep-linking to a node (`#id` in the URL).

@@ -309,12 +309,26 @@ def scan(repo: Path) -> dict:
 
 
 def describe(repo: Path, node_id: str, text: str):
+    if describe_batch(repo, {node_id: text}):
+        raise ValueError(f"Unknown node: {node_id}")
+
+
+def describe_batch(repo: Path, descriptions: dict[str, str]) -> list[str]:
+    """Update known nodes in one transaction and return unknown IDs."""
     with _graph_writer(repo):
         graph = load_graph(repo)
-        node = find_node(graph, node_id)
-        node["description"] = text
-        node["described_hash"] = node["hash"]
-        save_graph(repo, graph)
+        nodes = {node["id"]: node for node in graph["nodes"]}
+        unknown = []
+        for node_id, text in descriptions.items():
+            node = nodes.get(node_id)
+            if node is None:
+                unknown.append(node_id)
+                continue
+            node["description"] = text
+            node["described_hash"] = node["hash"]
+        if len(unknown) < len(descriptions):
+            save_graph(repo, graph)
+        return unknown
 
 
 def status(node: dict) -> str:
@@ -323,23 +337,33 @@ def status(node: dict) -> str:
     return "ok" if node["hash"] == node["described_hash"] else "stale"
 
 
-def todo(graph: dict) -> list[dict]:
-    """Order symbols, files, and directories bottom-up within each group."""
+def todo(graph: dict, *, by_file: bool = True) -> list[dict]:
+    """Order pending work bottom-up, grouping each file's nodes by default."""
     nodes = {node["id"]: node for node in graph["nodes"]}
     depths = {None: -1}
 
-    def order(node):
+    def depth_of(node_id):
         path = []
-        current = node["id"]
+        current = node_id
         while current not in depths:
             path.append(current)
             current = nodes[current]["parent"]
         depth = depths[current]
-        for node_id in reversed(path):
+        for ancestor in reversed(path):
             depth += 1
-            depths[node_id] = depth
+            depths[ancestor] = depth
+        return depth
+
+    def order(node):
+        node_id = node["id"]
+        depth = depth_of(node_id)
+        if by_file:
+            if node["kind"] == "dir":
+                return 1, -depth, node_id
+            file_id = node["path"]
+            return 0, -depth_of(file_id), file_id, -depth, node_id
         group = {"file": 1, "dir": 2}.get(node["kind"], 0)
-        return group, -depths[node["id"]], node["id"]
+        return group, -depth, node_id
 
     pending = (node for node in nodes.values() if status(node) != "ok")
     return [{"id": node["id"], "kind": node["kind"], "status": status(node)}
@@ -353,7 +377,8 @@ def find_node(graph: dict, node_id: str) -> dict:
     raise ValueError(f"Unknown node: {node_id}")
 
 
-def read_source(repo: Path, node: dict, limit: int | None = None) -> dict:
+def read_source(repo: Path, node: dict, limit: int | None = None, *,
+                line_range: tuple[int, int] | None = None) -> dict:
     """Read the current text within a node's stored one-based line span."""
     if node["span"] is None:
         raise ValueError(f"No source for directory: {node['id']}")
@@ -362,6 +387,11 @@ def read_source(repo: Path, node: dict, limit: int | None = None) -> dict:
     if not path.is_relative_to(repo):
         raise ValueError(f"Source path is outside the repository: {node['path']}")
     start, end = node["span"]
+    if line_range is not None:
+        first, last = line_range
+        start, end = max(start, first), min(end, last)
+        if start > end:
+            raise ValueError(f"Lines {first}-{last} are outside the source span for {node['id']}")
     if limit is not None:
         end = min(end, start + limit - 1)
     lines = _source_lines(path.read_bytes())

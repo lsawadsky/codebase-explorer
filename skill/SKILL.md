@@ -13,15 +13,26 @@ codebase. People read these descriptions in a graph viewer, so each one has to m
 
 1. **Scan:** `codemap scan <repo>`. This writes `<repo>/.codemap/graph.json` and keeps existing
    descriptions. Run it again whenever the code has changed.
-2. **Get the work list:** `codemap todo --repo <repo>`. It lists nodes that are `missing` or `stale`,
-   deepest first: symbols, then files, then dirs. Follow that order. A parent's description should
-   summarise its children, so describe the children first.
-3. **For each node:** run `codemap show <id> --repo <repo>`. It shows the source, the children with their
-   descriptions, and the cross-links. Then write the description:
-   `codemap describe <id> --repo <repo> - <<'EOF'` … `EOF` (stdin), or pass a short text inline.
-4. **Repeat** until `codemap todo` is empty. For a large repo, work in batches (`--limit 50`). After
-   each batch, check `todo` again.
-5. **Show it:** `codemap serve --repo <repo>` opens the viewer at http://127.0.0.1:8765.
+2. **Get the work list.** Run `codemap todo --repo <repo>`. By default it groups `missing` and `stale`
+   nodes by file, with children before parents. It lists directories after the file groups.
+3. **Read each file once.** Run `codemap show <file-id> --repo <repo>`, then use
+   `codemap show <file-id> --repo <repo> --lines 401-800` and subsequent ranges if the source is capped.
+   Use the source and symbol IDs from `todo` to draft the pending symbol descriptions in order.
+   If the file itself is pending, draft its description last so it can summarise its symbols.
+4. **Save each file's descriptions together.** Submit one JSON line per pending symbol and include
+   the file description in the same batch if needed. For example, for `parser.py`:
+
+   ```sh
+   codemap describe --batch --repo path/to/repo <<'EOF'
+   {"id":"parser.py::parse","description":"Reads the input and returns a syntax tree."}
+   {"id":"parser.py","description":"Defines the parser used by the command-line entry point."}
+   EOF
+   ```
+
+5. **Describe the directories.** Follow the order from `todo`. Use `codemap show <dir-id> --repo <repo>`
+   to read the child descriptions, then run `codemap describe <dir-id> "<text>" --repo <repo>`.
+6. **Check your work.** Rerun `codemap todo --repo <repo>` until it is empty. Open the viewer with
+   `codemap serve --repo <repo>` at http://127.0.0.1:8765.
 
 ## What a good description says
 
@@ -48,9 +59,7 @@ Rules:
 
 ## Efficiency
 
-- Read a file once (`codemap show <file-id>`), then describe all of its symbols before moving on.
-  The todo order already groups them that way.
-- For stale nodes, read the old description in `show` and revise it. Don't rewrite from scratch
-  if most of it still holds.
+- For stale nodes, revise the old description. `show` lists descriptions for immediate children.
+  Look up nested symbol descriptions by ID in `.codemap/graph.json` if needed.
 - Skip nothing. Generated or vendored files still get one line such as "Generated protobuf
   bindings; do not edit."
