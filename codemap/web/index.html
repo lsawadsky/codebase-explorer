@@ -53,6 +53,22 @@
           </label>
         </div>
 
+        <div id="tours-menu" class="tours-menu" hidden>
+          <button
+            id="btn-tours"
+            class="icon-btn tours-btn"
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="tours-dropdown"
+            title="Guided tours"
+          >
+            <span>Tours</span>
+            <span class="tours-caret" aria-hidden="true">&#9662;</span>
+          </button>
+          <div id="tours-dropdown" class="tours-dropdown" role="menu" hidden></div>
+        </div>
+
         <div class="view-actions">
           <button id="btn-fit" class="icon-btn" type="button" title="Zoom to fit visible graph">Fit</button>
           <button id="btn-reset-depth" class="icon-btn" type="button" title="Collapse tree back to depth 2">Depth 2</button>
@@ -70,61 +86,83 @@
         <div id="graph-status" class="graph-status">Loading graph…</div>
       </section>
 
-      <aside id="side-panel" class="side-panel" aria-label="Selected node details" hidden>
-        <div class="panel-header">
-          <div class="panel-badges">
-            <span id="panel-kind" class="kind-badge"></span>
-            <span id="panel-status" class="status-badge" hidden></span>
-            <span id="panel-lang" class="pill pill-muted" hidden></span>
-          </div>
-          <button id="panel-close" class="panel-close" type="button" aria-label="Close panel (Esc)" title="Clear selection (Esc)">&times;</button>
-        </div>
-
-        <div class="panel-scroll">
-          <nav id="panel-breadcrumb" class="breadcrumb" aria-label="Ancestors"></nav>
-
-          <h2 id="panel-name" class="panel-name"></h2>
-
-          <div class="panel-meta-row">
-            <code id="panel-location" class="panel-location"></code>
-            <button id="panel-toggle-expand" class="inline-btn" type="button" hidden></button>
-          </div>
-
-          <pre id="panel-signature" class="panel-signature" hidden></pre>
-
-          <section class="panel-section">
-            <h3 class="section-title">Description</h3>
-            <p id="panel-description" class="panel-description"></p>
-            <p id="panel-stale-note" class="stale-note" hidden>
-              Source changed since this description was written.
-            </p>
-          </section>
-
-          <section id="panel-children-section" class="panel-section" hidden>
-            <h3 class="section-title">
-              Children <span id="panel-children-count" class="section-count"></span>
-            </h3>
-            <ul id="panel-children" class="node-list"></ul>
-          </section>
-
-          <section id="panel-links-section" class="panel-section" hidden>
-            <h3 class="section-title">Cross-links</h3>
-            <div id="panel-links-out-wrap" class="link-group" hidden>
-              <h4 class="link-group-title">Outgoing</h4>
-              <ul id="panel-links-out" class="node-list"></ul>
+      <aside id="side-panel" class="side-panel" aria-label="Details and guided tour" hidden>
+        <section id="tour-card" class="tour-card" aria-label="Guided tour" hidden>
+          <div class="tour-card-top">
+            <div class="tour-card-meta">
+              <span id="tour-title" class="tour-title"></span>
+              <span id="tour-counter" class="tour-counter"></span>
             </div>
-            <div id="panel-links-in-wrap" class="link-group" hidden>
-              <h4 class="link-group-title">Incoming</h4>
-              <ul id="panel-links-in" class="node-list"></ul>
-            </div>
-          </section>
+            <button id="tour-exit" class="inline-btn" type="button" title="Exit tour (Esc)">Exit</button>
+          </div>
+          <div class="tour-progress" aria-hidden="true">
+            <div id="tour-progress-bar" class="tour-progress-bar"></div>
+          </div>
+          <h2 id="tour-step-title" class="tour-step-title"></h2>
+          <p id="tour-step-body" class="tour-step-body"></p>
+          <p id="tour-step-note" class="tour-step-note" hidden></p>
+          <div class="tour-nav">
+            <button id="tour-prev" class="inline-btn" type="button" title="Previous step (←)">&larr; Prev</button>
+            <button id="tour-next" class="inline-btn tour-nav-primary" type="button" title="Next step (→)">Next &rarr;</button>
+          </div>
+        </section>
 
-          <section id="panel-source-section" class="panel-section" hidden>
-            <h3 class="section-title">
-              Source <span id="panel-source-range" class="section-count"></span>
-            </h3>
-            <div id="panel-source-box" class="source-box"></div>
-          </section>
+        <div id="node-details" class="node-details">
+          <div class="panel-header">
+            <div class="panel-badges">
+              <span id="panel-kind" class="kind-badge"></span>
+              <span id="panel-status" class="status-badge" hidden></span>
+              <span id="panel-lang" class="pill pill-muted" hidden></span>
+            </div>
+            <button id="panel-close" class="panel-close" type="button" aria-label="Close panel (Esc)" title="Clear selection (Esc)">&times;</button>
+          </div>
+
+          <div class="panel-scroll">
+            <nav id="panel-breadcrumb" class="breadcrumb" aria-label="Ancestors"></nav>
+
+            <h2 id="panel-name" class="panel-name"></h2>
+
+            <div class="panel-meta-row">
+              <code id="panel-location" class="panel-location"></code>
+              <button id="panel-toggle-expand" class="inline-btn" type="button" hidden></button>
+            </div>
+
+            <pre id="panel-signature" class="panel-signature" hidden></pre>
+
+            <section class="panel-section">
+              <h3 class="section-title">Description</h3>
+              <p id="panel-description" class="panel-description"></p>
+              <p id="panel-stale-note" class="stale-note" hidden>
+                Source changed since this description was written.
+              </p>
+            </section>
+
+            <section id="panel-children-section" class="panel-section" hidden>
+              <h3 class="section-title">
+                Children <span id="panel-children-count" class="section-count"></span>
+              </h3>
+              <ul id="panel-children" class="node-list"></ul>
+            </section>
+
+            <section id="panel-links-section" class="panel-section" hidden>
+              <h3 class="section-title">Cross-links</h3>
+              <div id="panel-links-out-wrap" class="link-group" hidden>
+                <h4 class="link-group-title">Outgoing</h4>
+                <ul id="panel-links-out" class="node-list"></ul>
+              </div>
+              <div id="panel-links-in-wrap" class="link-group" hidden>
+                <h4 class="link-group-title">Incoming</h4>
+                <ul id="panel-links-in" class="node-list"></ul>
+              </div>
+            </section>
+
+            <section id="panel-source-section" class="panel-section" hidden>
+              <h3 class="section-title">
+                Source <span id="panel-source-range" class="section-count"></span>
+              </h3>
+              <div id="panel-source-box" class="source-box"></div>
+            </section>
+          </div>
         </div>
       </aside>
     </main>

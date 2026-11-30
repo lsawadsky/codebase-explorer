@@ -128,6 +128,13 @@ const state = {
   graph: null,
   didInitialFit: false,
   pendingInitialFocusId: null,
+  tours: [],
+  sampleToursBySlug: new Map(),
+  isSampleTours: false,
+  activeTour: null,
+  tourStepIndex: 0,
+  tourRequestSeq: 0,
+  highlightLines: null,
 };
 
 // ── DOM References ───────────────────────────────────────────────────────
@@ -146,11 +153,25 @@ const dom = {
   btnFit: document.getElementById("btn-fit"),
   btnResetDepth: document.getElementById("btn-reset-depth"),
   btnExpandAll: document.getElementById("btn-expand-all"),
+  toursMenu: document.getElementById("tours-menu"),
+  btnTours: document.getElementById("btn-tours"),
+  toursDropdown: document.getElementById("tours-dropdown"),
   graphStage: document.getElementById("graph-stage"),
   graphCanvas: document.getElementById("graph-canvas"),
   legend: document.getElementById("legend"),
   graphStatus: document.getElementById("graph-status"),
   sidePanel: document.getElementById("side-panel"),
+  tourCard: document.getElementById("tour-card"),
+  tourTitle: document.getElementById("tour-title"),
+  tourCounter: document.getElementById("tour-counter"),
+  tourProgressBar: document.getElementById("tour-progress-bar"),
+  tourStepTitle: document.getElementById("tour-step-title"),
+  tourStepBody: document.getElementById("tour-step-body"),
+  tourStepNote: document.getElementById("tour-step-note"),
+  tourPrev: document.getElementById("tour-prev"),
+  tourNext: document.getElementById("tour-next"),
+  tourExit: document.getElementById("tour-exit"),
+  nodeDetails: document.getElementById("node-details"),
   panelClose: document.getElementById("panel-close"),
   panelKind: document.getElementById("panel-kind"),
   panelStatus: document.getElementById("panel-status"),
@@ -251,6 +272,31 @@ function formatLocation(node) {
     return `${node.path}:${node.span[0]}-${node.span[1]}`;
   }
   return node.path || node.id;
+}
+
+function isValidLineRange(lines) {
+  return (
+    Array.isArray(lines) &&
+    lines.length === 2 &&
+    Number.isInteger(lines[0]) &&
+    Number.isInteger(lines[1]) &&
+    lines[0] >= 1 &&
+    lines[1] >= lines[0]
+  );
+}
+
+function renderInlineCode(container, text) {
+  container.textContent = "";
+  const parts = String(text || "").split(/(`[^`]+`)/g);
+  for (const part of parts) {
+    if (part.length >= 2 && part.startsWith("`") && part.endsWith("`")) {
+      const code = document.createElement("code");
+      code.textContent = part.slice(1, -1);
+      container.appendChild(code);
+    } else if (part) {
+      container.appendChild(document.createTextNode(part));
+    }
+  }
 }
 
 function triggerRedraw() {
@@ -779,18 +825,7 @@ function focusOnNode(nodeId) {
   }
 }
 
-function getNodeIdFromHash() {
-  const raw = window.location.hash;
-  if (!raw || raw.length <= 1) return null;
-  try {
-    return decodeURIComponent(raw.slice(1));
-  } catch (_) {
-    return null;
-  }
-}
-
-function syncHash(nodeId) {
-  const nextHash = nodeId ? `#${encodeURIComponent(nodeId)}` : "";
+function replaceHash(nextHash) {
   if (window.location.hash === nextHash) return;
   const nextUrl = window.location.pathname + window.location.search + nextHash;
   try {
@@ -800,25 +835,78 @@ function syncHash(nodeId) {
   }
 }
 
-function applyHash(isInitial = false) {
-  const id = getNodeIdFromHash();
-  if (id && state.nodeById.has(id)) {
-    selectNode(id, { focus: true, expandAncestors: true });
-    return true;
+function parseHash() {
+  const raw = window.location.hash;
+  if (!raw || raw.length <= 1) return { type: "none" };
+  const body = raw.slice(1);
+  if (body.startsWith("tour=")) {
+    const params = new URLSearchParams(body);
+    const slug = params.get("tour");
+    if (slug) {
+      const rawStep = parseInt(params.get("step") || "1", 10);
+      const step = Number.isFinite(rawStep) && rawStep >= 1 ? rawStep : 1;
+      return { type: "tour", slug, step };
+    }
   }
-  if (!isInitial && !id && state.selectedId) {
-    selectNode(null, { updateHash: false });
+  try {
+    return { type: "node", id: decodeURIComponent(body) };
+  } catch (_) {
+    return { type: "none" };
+  }
+}
+
+function syncHash(nodeId) {
+  replaceHash(nodeId ? `#${encodeURIComponent(nodeId)}` : "");
+}
+
+function syncTourHash(slug, step1Based) {
+  replaceHash(`#tour=${encodeURIComponent(slug)}&step=${step1Based}`);
+}
+
+async function applyHash(isInitial = false) {
+  const parsed = parseHash();
+  if (parsed.type === "tour") {
+    if (state.activeTour && state.activeTour.slug === parsed.slug) {
+      goToTourStep(parsed.step - 1, { updateHash: false });
+      return Boolean(state.selectedId);
+    }
+    return await startTour(parsed.slug, parsed.step - 1, { updateHash: false });
+  }
+  if (parsed.type === "node") {
+    if (state.activeTour) {
+      exitTour({ updateHash: false, keepSelection: false });
+    }
+    if (parsed.id && state.nodeById.has(parsed.id)) {
+      selectNode(parsed.id, { focus: true, expandAncestors: true, updateHash: false });
+      return true;
+    }
+    return false;
+  }
+  if (!isInitial) {
+    if (state.activeTour) {
+      exitTour({ updateHash: false, keepSelection: false });
+    } else if (state.selectedId) {
+      selectNode(null, { updateHash: false });
+    }
   }
   return false;
 }
 
 function selectNode(nodeId, options = {}) {
-  const { focus = false, expandAncestors = false, updateHash = true } = options;
+  const {
+    focus = false,
+    expandAncestors = false,
+    updateHash = true,
+    highlightLines = null,
+  } = options;
+
+  state.highlightLines = isValidLineRange(highlightLines) ? highlightLines : null;
 
   if (!nodeId || !state.nodeById.has(nodeId)) {
     state.selectedId = null;
-    dom.sidePanel.hidden = true;
-    if (updateHash) {
+    dom.nodeDetails.hidden = true;
+    dom.sidePanel.hidden = !state.activeTour;
+    if (updateHash && !state.activeTour) {
       syncHash(null);
     }
     triggerRedraw();
@@ -833,10 +921,11 @@ function selectNode(nodeId, options = {}) {
   }
 
   state.selectedId = nodeId;
-  if (updateHash) {
+  if (updateHash && !state.activeTour) {
     syncHash(nodeId);
   }
   const node = state.nodeById.get(nodeId);
+  dom.nodeDetails.hidden = false;
   renderSidePanel(node);
   dom.sidePanel.hidden = false;
   triggerRedraw();
@@ -1097,7 +1186,7 @@ async function loadNodeSource(node) {
       ? payload.end
       : (node.span ? node.span[1] : startLine);
     dom.panelSourceRange.textContent = `L${startLine}-${endLine}`;
-    renderSourceLines(payload.text, startLine);
+    renderSourceLines(payload.text, startLine, state.highlightLines);
   } catch (_) {
     if (reqId !== state.sourceRequestSeq) return;
     dom.panelSourceBox.textContent = "";
@@ -1110,7 +1199,7 @@ async function loadNodeSource(node) {
   }
 }
 
-function renderSourceLines(text, startLine) {
+function renderSourceLines(text, startLine, highlightLines = null) {
   dom.panelSourceBox.textContent = "";
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   // Drop a single trailing empty line produced by final newline
@@ -1122,12 +1211,20 @@ function renderSourceLines(text, startLine) {
   table.className = "source-table";
   const tbody = document.createElement("tbody");
 
+  let firstHighlighted = null;
   lines.forEach((line, idx) => {
+    const lineNo = startLine + idx;
     const tr = document.createElement("tr");
+    if (highlightLines && lineNo >= highlightLines[0] && lineNo <= highlightLines[1]) {
+      tr.classList.add("is-highlighted");
+      if (!firstHighlighted) {
+        firstHighlighted = tr;
+      }
+    }
 
     const tdNo = document.createElement("td");
     tdNo.className = "source-line-no";
-    tdNo.textContent = String(startLine + idx);
+    tdNo.textContent = String(lineNo);
 
     const tdCode = document.createElement("td");
     tdCode.className = "source-line-code";
@@ -1139,6 +1236,265 @@ function renderSourceLines(text, startLine) {
 
   table.appendChild(tbody);
   dom.panelSourceBox.appendChild(table);
+
+  if (firstHighlighted) {
+    requestAnimationFrame(() => {
+      const box = dom.panelSourceBox;
+      box.scrollTop = Math.max(0, firstHighlighted.offsetTop - Math.floor(box.clientHeight / 3));
+    });
+  }
+}
+
+// ── Guided Tours ─────────────────────────────────────────────────────────
+
+async function loadTours() {
+  try {
+    const res = await fetch("/api/tours", { cache: "no-store" });
+    if (res.ok) {
+      const list = await res.json();
+      if (Array.isArray(list)) {
+        state.isSampleTours = false;
+        state.sampleToursBySlug.clear();
+        state.tours = list;
+        renderToursMenu();
+        return;
+      }
+    }
+  } catch (_) {
+    // Fall through to standalone sample-tours.json
+  }
+
+  try {
+    const fallbackRes = await fetch("./sample-tours.json", { cache: "no-store" });
+    if (fallbackRes.ok) {
+      const fullTours = await fallbackRes.json();
+      if (Array.isArray(fullTours)) {
+        state.isSampleTours = true;
+        state.sampleToursBySlug.clear();
+        state.tours = fullTours
+          .filter((t) => t && typeof t.slug === "string")
+          .map((t) => {
+            state.sampleToursBySlug.set(t.slug, t);
+            const steps = Array.isArray(t.steps) ? t.steps : [];
+            return {
+              slug: t.slug,
+              title: t.title || t.slug,
+              summary: t.summary || "",
+              steps: steps.length,
+              stale: steps.filter((s) => s.status === "stale").length,
+              missing: steps.filter((s) => s.status === "missing").length,
+            };
+          });
+        renderToursMenu();
+        return;
+      }
+    }
+  } catch (_) {
+    // No tours available
+  }
+
+  state.tours = [];
+  renderToursMenu();
+}
+
+function renderToursMenu() {
+  if (state.tours.length === 0) {
+    dom.toursMenu.hidden = true;
+    closeToursDropdown();
+    return;
+  }
+
+  dom.toursMenu.hidden = false;
+  dom.btnTours.classList.toggle("is-active", Boolean(state.activeTour));
+  dom.toursDropdown.textContent = "";
+
+  for (const tour of state.tours) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tour-menu-item";
+    btn.setAttribute("role", "menuitem");
+    if (state.activeTour && state.activeTour.slug === tour.slug) {
+      btn.classList.add("is-current");
+    }
+
+    const head = document.createElement("div");
+    head.className = "tour-menu-head";
+
+    const title = document.createElement("span");
+    title.className = "tour-menu-title";
+    title.textContent = tour.title || tour.slug;
+
+    const badges = document.createElement("span");
+    badges.className = "tour-menu-badges";
+
+    const count = document.createElement("span");
+    count.className = "tour-menu-steps";
+    const stepNum = Number.isInteger(tour.steps) ? tour.steps : 0;
+    count.textContent = `${stepNum} ${stepNum === 1 ? "step" : "steps"}`;
+    badges.appendChild(count);
+
+    if (tour.stale > 0) {
+      const badge = document.createElement("span");
+      badge.className = "status-badge is-stale";
+      badge.textContent = `${tour.stale} stale`;
+      badges.appendChild(badge);
+    }
+    if (tour.missing > 0) {
+      const badge = document.createElement("span");
+      badge.className = "status-badge is-missing";
+      badge.textContent = `${tour.missing} missing`;
+      badges.appendChild(badge);
+    }
+
+    head.append(title, badges);
+    btn.appendChild(head);
+
+    if (tour.summary) {
+      const summary = document.createElement("span");
+      summary.className = "tour-menu-summary";
+      summary.textContent = tour.summary;
+      btn.appendChild(summary);
+    }
+
+    btn.addEventListener("click", () => {
+      closeToursDropdown();
+      startTour(tour.slug, 0);
+    });
+
+    dom.toursDropdown.appendChild(btn);
+  }
+}
+
+function openToursDropdown() {
+  if (state.tours.length === 0) return;
+  dom.toursDropdown.hidden = false;
+  dom.btnTours.setAttribute("aria-expanded", "true");
+}
+
+function closeToursDropdown() {
+  dom.toursDropdown.hidden = true;
+  dom.btnTours.setAttribute("aria-expanded", "false");
+}
+
+function toggleToursDropdown() {
+  if (dom.toursDropdown.hidden) {
+    openToursDropdown();
+  } else {
+    closeToursDropdown();
+  }
+}
+
+async function fetchTour(slug) {
+  if (!state.isSampleTours) {
+    try {
+      const res = await fetch(`/api/tours/${encodeURIComponent(slug)}`, { cache: "no-store" });
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (_) {
+      // Fall through to sample cache if present
+    }
+  }
+  return state.sampleToursBySlug.get(slug) || null;
+}
+
+async function startTour(slug, initialStepIndex = 0, options = {}) {
+  const { updateHash = true } = options;
+  const reqId = ++state.tourRequestSeq;
+  const tour = await fetchTour(slug);
+  if (reqId !== state.tourRequestSeq) return false;
+  if (!tour || !Array.isArray(tour.steps) || tour.steps.length === 0) {
+    return false;
+  }
+
+  state.activeTour = tour;
+  renderToursMenu();
+  return goToTourStep(initialStepIndex, { updateHash });
+}
+
+function goToTourStep(index, options = {}) {
+  const { updateHash = true } = options;
+  const tour = state.activeTour;
+  if (!tour || !Array.isArray(tour.steps) || tour.steps.length === 0) {
+    return false;
+  }
+
+  const total = tour.steps.length;
+  const clamped = Math.max(0, Math.min(total - 1, index));
+  state.tourStepIndex = clamped;
+  const step = tour.steps[clamped];
+
+  if (updateHash || clamped !== index) {
+    syncTourHash(tour.slug, clamped + 1);
+  }
+
+  dom.tourCard.hidden = false;
+  dom.sidePanel.hidden = false;
+  dom.tourTitle.textContent = tour.title || tour.slug;
+  dom.tourCounter.textContent = `Step ${clamped + 1} of ${total}`;
+  dom.tourProgressBar.style.width = `${((clamped + 1) / total) * 100}%`;
+  dom.tourStepTitle.textContent = step.title || step.node || "";
+  renderInlineCode(dom.tourStepBody, step.body || "");
+  dom.tourPrev.disabled = clamped === 0;
+  dom.tourNext.disabled = clamped === total - 1;
+
+  const nodeExists = Boolean(step.node && state.nodeById.has(step.node));
+  const isMissing = step.status === "missing" || !nodeExists;
+  const isStale = !isMissing && step.status === "stale";
+
+  dom.tourStepNote.className = "tour-step-note";
+  if (isMissing) {
+    dom.tourStepNote.hidden = false;
+    dom.tourStepNote.classList.add("is-missing");
+    dom.tourStepNote.textContent = "This node no longer exists.";
+    selectNode(null, { updateHash: false });
+    return false;
+  }
+  if (isStale) {
+    dom.tourStepNote.hidden = false;
+    dom.tourStepNote.classList.add("is-stale");
+    dom.tourStepNote.textContent = "Code changed since this step was written.";
+  } else {
+    dom.tourStepNote.hidden = true;
+  }
+
+  const highlightLines = isValidLineRange(step.lines) ? step.lines : null;
+  selectNode(step.node, {
+    focus: true,
+    expandAncestors: true,
+    updateHash: false,
+    highlightLines,
+  });
+  return true;
+}
+
+function exitTour(options = {}) {
+  const { updateHash = true, keepSelection = true } = options;
+  if (!state.activeTour) return;
+
+  state.tourRequestSeq += 1;
+  state.activeTour = null;
+  state.tourStepIndex = 0;
+  state.highlightLines = null;
+  dom.tourCard.hidden = true;
+  renderToursMenu();
+
+  for (const row of dom.panelSourceBox.querySelectorAll("tr.is-highlighted")) {
+    row.classList.remove("is-highlighted");
+  }
+
+  if (!keepSelection) {
+    state.selectedId = null;
+    dom.nodeDetails.hidden = true;
+    dom.sidePanel.hidden = true;
+    triggerRedraw();
+  } else if (!state.selectedId) {
+    dom.sidePanel.hidden = true;
+  }
+
+  if (updateHash) {
+    syncHash(state.selectedId);
+  }
 }
 
 // ── Fuzzy Search ─────────────────────────────────────────────────────────
@@ -1321,6 +1677,24 @@ function bindControls() {
     if (state.graph) setTimeout(() => state.graph.zoomToFit(450, 48), 260);
   });
 
+  // Tours dropdown & navigation
+  dom.btnTours.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleToursDropdown();
+  });
+  document.addEventListener("click", (e) => {
+    if (!dom.toursDropdown.hidden && !dom.toursMenu.contains(e.target)) {
+      closeToursDropdown();
+    }
+  });
+  dom.tourPrev.addEventListener("click", () => {
+    if (state.activeTour) goToTourStep(state.tourStepIndex - 1);
+  });
+  dom.tourNext.addEventListener("click", () => {
+    if (state.activeTour) goToTourStep(state.tourStepIndex + 1);
+  });
+  dom.tourExit.addEventListener("click", () => exitTour());
+
   // Side panel close
   dom.panelClose.addEventListener("click", () => selectNode(null));
 
@@ -1362,7 +1736,7 @@ function bindControls() {
     }
   });
 
-  // Global keyboard shortcuts: `/` focuses search, `Esc` clears selection
+  // Global keyboard shortcuts: `/` focuses search, `←`/`→` navigate tour, `Esc` closes/exits
   document.addEventListener("keydown", (e) => {
     const target = e.target;
     const isTyping =
@@ -1375,9 +1749,33 @@ function bindControls() {
       e.preventDefault();
       dom.searchInput.focus();
       dom.searchInput.select();
+    } else if (
+      e.key === "ArrowLeft" &&
+      !isTyping &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      state.activeTour
+    ) {
+      e.preventDefault();
+      goToTourStep(state.tourStepIndex - 1);
+    } else if (
+      e.key === "ArrowRight" &&
+      !isTyping &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      state.activeTour
+    ) {
+      e.preventDefault();
+      goToTourStep(state.tourStepIndex + 1);
     } else if (e.key === "Escape" && !isTyping) {
       if (!dom.searchResults.hidden) {
         closeSearchResults();
+      } else if (!dom.toursDropdown.hidden) {
+        closeToursDropdown();
+      } else if (state.activeTour) {
+        exitTour();
       } else if (state.selectedId) {
         selectNode(null);
       }
@@ -1404,12 +1802,12 @@ async function init() {
   initForceGraph();
 
   try {
-    const { data, isSample } = await fetchGraphData();
+    const [{ data, isSample }] = await Promise.all([fetchGraphData(), loadTours()]);
     state.isSampleMode = isSample;
     indexGraph(data);
     renderLegend();
     resetToDepth2();
-    if (applyHash(true)) {
+    if (await applyHash(true)) {
       state.didInitialFit = true;
       state.pendingInitialFocusId = state.selectedId;
     } else {
