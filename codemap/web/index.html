@@ -93,10 +93,28 @@
               <span id="tour-title" class="tour-title"></span>
               <span id="tour-counter" class="tour-counter"></span>
             </div>
-            <button id="tour-exit" class="inline-btn" type="button" title="Exit tour (Esc)">Exit</button>
+            <div class="tour-card-actions">
+              <button
+                id="tour-contents-toggle"
+                class="inline-btn"
+                type="button"
+                aria-expanded="false"
+                aria-controls="tour-contents"
+                hidden
+              >Contents</button>
+              <button id="tour-exit" class="inline-btn" type="button" title="Exit tour (Esc)">Exit</button>
+            </div>
           </div>
           <div class="tour-progress" aria-hidden="true">
             <div id="tour-progress-bar" class="tour-progress-bar"></div>
+          </div>
+          <div id="tour-contents" class="tour-contents" hidden>
+            <p id="tour-coverage" class="tour-coverage" hidden></p>
+            <ol id="tour-chapter-list" class="tour-chapter-list"></ol>
+          </div>
+          <div id="tour-chapter-row" class="tour-chapter-row" hidden>
+            <span id="tour-chapter-title" class="tour-chapter-title"></span>
+            <span id="tour-chapter-counter" class="tour-chapter-counter"></span>
           </div>
           <h2 id="tour-step-title" class="tour-step-title"></h2>
           <p id="tour-step-body" class="tour-step-body"></p>
@@ -105,6 +123,12 @@
             <button id="tour-prev" class="inline-btn" type="button" title="Previous step (←)">&larr; Prev</button>
             <button id="tour-next" class="inline-btn tour-nav-primary" type="button" title="Next step (→)">Next &rarr;</button>
           </div>
+          <button
+            id="tour-whole-picture"
+            class="inline-btn tour-whole-picture"
+            type="button"
+            hidden
+          >See the whole picture</button>
         </section>
 
         <div id="node-details" class="node-details">

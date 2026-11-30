@@ -37,6 +37,9 @@ const PALETTES = {
     labelHalo: "rgba(247, 248, 250, 0.92)",
     ringSelect: "#1c222e",
     ringHover: "#4c6ef5",
+    ringTrail: "rgba(76, 110, 245, 0.52)",
+    ringTrailHalo: "rgba(76, 110, 245, 0.13)",
+    trailPath: "rgba(76, 110, 245, 0.28)",
     ringCollapsed: "rgba(30, 41, 59, 0.45)",
     ringMissing: "#dc2626",
     ringStale: "#d97706",
@@ -69,6 +72,9 @@ const PALETTES = {
     labelHalo: "rgba(19, 21, 26, 0.9)",
     ringSelect: "#f8fafc",
     ringHover: "#748ffc",
+    ringTrail: "rgba(116, 143, 252, 0.58)",
+    ringTrailHalo: "rgba(116, 143, 252, 0.16)",
+    trailPath: "rgba(116, 143, 252, 0.34)",
     ringCollapsed: "rgba(203, 213, 225, 0.48)",
     ringMissing: "#f87171",
     ringStale: "#fbbf24",
@@ -134,6 +140,9 @@ const state = {
   activeTour: null,
   tourStepIndex: 0,
   tourRequestSeq: 0,
+  tourTrailIds: new Set(),
+  tourTrailSteps: [],
+  tourContentsOpen: false,
   highlightLines: null,
 };
 
@@ -164,12 +173,20 @@ const dom = {
   tourCard: document.getElementById("tour-card"),
   tourTitle: document.getElementById("tour-title"),
   tourCounter: document.getElementById("tour-counter"),
+  tourContentsToggle: document.getElementById("tour-contents-toggle"),
+  tourContents: document.getElementById("tour-contents"),
+  tourCoverage: document.getElementById("tour-coverage"),
+  tourChapterList: document.getElementById("tour-chapter-list"),
+  tourChapterRow: document.getElementById("tour-chapter-row"),
+  tourChapterTitle: document.getElementById("tour-chapter-title"),
+  tourChapterCounter: document.getElementById("tour-chapter-counter"),
   tourProgressBar: document.getElementById("tour-progress-bar"),
   tourStepTitle: document.getElementById("tour-step-title"),
   tourStepBody: document.getElementById("tour-step-body"),
   tourStepNote: document.getElementById("tour-step-note"),
   tourPrev: document.getElementById("tour-prev"),
   tourNext: document.getElementById("tour-next"),
+  tourWholePicture: document.getElementById("tour-whole-picture"),
   tourExit: document.getElementById("tour-exit"),
   nodeDetails: document.getElementById("node-details"),
   panelClose: document.getElementById("panel-close"),
@@ -551,12 +568,24 @@ function drawNode(node, ctx, globalScale) {
   const r = nodeRadius(node);
   const isHovered = node.id === state.hoveredId;
   const isSelected = node.id === state.selectedId;
+  const isOnTrail = state.tourTrailIds.has(node.id);
   const isHighlighted = isNeighborOfHovered(node.id);
   const isCollapsedContainer = hasChildren(node.id) && !state.expandedIds.has(node.id);
 
   ctx.save();
   if (!isHighlighted) {
     ctx.globalAlpha = pal.dimNodeAlpha;
+  }
+
+  // Tour trail halo and calm highlight ring
+  if (isOnTrail) {
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, r + 4.6, 0, Math.PI * 2);
+    ctx.fillStyle = pal.ringTrailHalo;
+    ctx.fill();
+    ctx.strokeStyle = pal.ringTrail;
+    ctx.lineWidth = Math.max(1.1, 1.5 / Math.sqrt(globalScale));
+    ctx.stroke();
   }
 
   // Collapsed container outer ring
@@ -666,6 +695,55 @@ function getLinkWidth(link) {
   return incident ? 2.1 : 1.3;
 }
 
+function drawTourTrail(ctx, globalScale) {
+  if (!state.activeTour || state.tourTrailSteps.length < 2) return;
+
+  const pal = getPalette();
+  ctx.save();
+  ctx.strokeStyle = pal.trailPath;
+  ctx.lineWidth = Math.max(1.2, 2.4 / Math.sqrt(globalScale));
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  let prevNode = null;
+  let hasSegment = false;
+
+  for (const nodeId of state.tourTrailSteps) {
+    const node = state.nodeById.get(nodeId);
+    const visible = Boolean(
+      node &&
+      state.visibleNodeIds.has(nodeId) &&
+      Number.isFinite(node.x) &&
+      Number.isFinite(node.y)
+    );
+
+    if (!visible) {
+      if (hasSegment) {
+        ctx.stroke();
+        hasSegment = false;
+      }
+      prevNode = null;
+      continue;
+    }
+
+    if (prevNode && prevNode.id !== node.id) {
+      if (!hasSegment) {
+        ctx.beginPath();
+        ctx.moveTo(prevNode.x, prevNode.y);
+      }
+      ctx.lineTo(node.x, node.y);
+      hasSegment = true;
+    }
+    prevNode = node;
+  }
+
+  if (hasSegment) {
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
 function initForceGraph() {
   const rect = dom.graphStage.getBoundingClientRect();
   const graph = ForceGraph()(dom.graphCanvas)
@@ -689,6 +767,7 @@ function initForceGraph() {
     .linkDirectionalArrowLength((link) => (link.kind === "contains" ? 0 : 4.2))
     .linkDirectionalArrowRelPos(0.92)
     .linkDirectionalArrowColor(getLinkColor)
+    .onRenderFramePost(drawTourTrail)
     .cooldownTicks(160)
     .onEngineStop(() => {
       // Fit once after the first layout settles; later re-layouts keep the user's view.
@@ -1280,6 +1359,7 @@ async function loadTours() {
               slug: t.slug,
               title: t.title || t.slug,
               summary: t.summary || "",
+              kind: t.kind || "guide",
               steps: steps.length,
               stale: steps.filter((s) => s.status === "stale").length,
               missing: steps.filter((s) => s.status === "missing").length,
@@ -1308,7 +1388,11 @@ function renderToursMenu() {
   dom.btnTours.classList.toggle("is-active", Boolean(state.activeTour));
   dom.toursDropdown.textContent = "";
 
-  for (const tour of state.tours) {
+  const orderedTours = [...state.tours].sort(
+    (a, b) => (a.kind === "architecture" ? 0 : 1) - (b.kind === "architecture" ? 0 : 1)
+  );
+
+  for (const tour of orderedTours) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "tour-menu-item";
@@ -1326,6 +1410,13 @@ function renderToursMenu() {
 
     const badges = document.createElement("span");
     badges.className = "tour-menu-badges";
+
+    if (tour.kind === "architecture") {
+      const kindBadge = document.createElement("span");
+      kindBadge.className = "tour-kind-badge";
+      kindBadge.textContent = "Architecture";
+      badges.appendChild(kindBadge);
+    }
 
     const count = document.createElement("span");
     count.className = "tour-menu-steps";
@@ -1398,6 +1489,140 @@ async function fetchTour(slug) {
   return state.sampleToursBySlug.get(slug) || null;
 }
 
+function getTourChapters(tour) {
+  if (!tour) return [];
+  if (Array.isArray(tour.chapters) && tour.chapters.length > 0) {
+    return tour.chapters;
+  }
+  const chapters = [];
+  const steps = Array.isArray(tour.steps) ? tour.steps : [];
+  for (let i = 0; i < steps.length; i += 1) {
+    const title = steps[i] && typeof steps[i].chapter === "string" ? steps[i].chapter.trim() : "";
+    if (!title) continue;
+    const prev = chapters[chapters.length - 1];
+    if (prev && prev.title === title && prev.start + prev.count === i + 1) {
+      prev.count += 1;
+    } else {
+      chapters.push({ title, start: i + 1, count: 1 });
+    }
+  }
+  return chapters;
+}
+
+function findChapterIndexForStep(chapters, stepIndex) {
+  const stepNum = stepIndex + 1;
+  for (let i = 0; i < chapters.length; i += 1) {
+    const ch = chapters[i];
+    if (stepNum >= ch.start && stepNum < ch.start + ch.count) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function setTourContentsOpen(open) {
+  state.tourContentsOpen = Boolean(open);
+  dom.tourContents.hidden = !state.tourContentsOpen;
+  dom.tourContentsToggle.setAttribute("aria-expanded", String(state.tourContentsOpen));
+}
+
+function renderTourContents(tour, chapters, activeChapterIndex) {
+  const hasChapters = chapters.length > 0;
+  dom.tourContentsToggle.hidden = !hasChapters;
+  if (!hasChapters) {
+    setTourContentsOpen(false);
+    dom.tourCoverage.hidden = true;
+    dom.tourChapterList.textContent = "";
+    return;
+  }
+
+  const cov = tour.kind === "architecture" ? tour.coverage : null;
+  if (cov && Number.isInteger(cov.covered) && Number.isInteger(cov.total)) {
+    dom.tourCoverage.hidden = false;
+    dom.tourCoverage.textContent =
+      `Covers ${cov.covered} of ${cov.total} parts of the codebase`;
+  } else {
+    dom.tourCoverage.hidden = true;
+    dom.tourCoverage.textContent = "";
+  }
+
+  dom.tourChapterList.textContent = "";
+  chapters.forEach((ch, idx) => {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tour-chapter-item";
+    if (idx === activeChapterIndex) {
+      btn.classList.add("is-current");
+      btn.setAttribute("aria-current", "true");
+    }
+
+    const title = document.createElement("span");
+    title.className = "tour-chapter-item-title";
+    title.textContent = `${idx + 1}. ${ch.title}`;
+
+    const count = document.createElement("span");
+    count.className = "tour-chapter-item-count";
+    const stepCount = Number.isInteger(ch.count) ? ch.count : 0;
+    count.textContent = `${stepCount} ${stepCount === 1 ? "step" : "steps"}`;
+
+    btn.append(title, count);
+    btn.addEventListener("click", () => {
+      setTourContentsOpen(false);
+      goToTourStep(Math.max(0, (ch.start || 1) - 1));
+    });
+
+    li.appendChild(btn);
+    dom.tourChapterList.appendChild(li);
+  });
+}
+
+function updateTourTrail(endIndex) {
+  state.tourTrailIds.clear();
+  state.tourTrailSteps = [];
+  const tour = state.activeTour;
+  if (!tour || !Array.isArray(tour.steps) || tour.steps.length === 0) {
+    return false;
+  }
+
+  const last = Math.max(0, Math.min(tour.steps.length - 1, endIndex));
+  let expandedChanged = false;
+  for (let i = 0; i <= last; i += 1) {
+    const nodeId = tour.steps[i] && tour.steps[i].node;
+    if (!nodeId) continue;
+    state.tourTrailSteps.push(nodeId);
+    if (state.nodeById.has(nodeId)) {
+      state.tourTrailIds.add(nodeId);
+      if (expandAncestorsOf(nodeId)) {
+        expandedChanged = true;
+      }
+    }
+  }
+  return expandedChanged;
+}
+
+function showWholeTourPicture() {
+  const tour = state.activeTour;
+  if (!tour || !Array.isArray(tour.steps) || tour.steps.length === 0) return;
+
+  const expandedChanged = updateTourTrail(tour.steps.length - 1);
+  if (expandedChanged) {
+    rebuildVisibleGraph();
+  } else {
+    triggerRedraw();
+  }
+
+  if (state.graph) {
+    if (expandedChanged) {
+      setTimeout(() => {
+        if (state.graph) state.graph.zoomToFit(450, 48);
+      }, 220);
+    } else {
+      state.graph.zoomToFit(450, 48);
+    }
+  }
+}
+
 async function startTour(slug, initialStepIndex = 0, options = {}) {
   const { updateHash = true } = options;
   const reqId = ++state.tourRequestSeq;
@@ -1408,6 +1633,7 @@ async function startTour(slug, initialStepIndex = 0, options = {}) {
   }
 
   state.activeTour = tour;
+  setTourContentsOpen(false);
   renderToursMenu();
   return goToTourStep(initialStepIndex, { updateHash });
 }
@@ -1433,10 +1659,30 @@ function goToTourStep(index, options = {}) {
   dom.tourTitle.textContent = tour.title || tour.slug;
   dom.tourCounter.textContent = `Step ${clamped + 1} of ${total}`;
   dom.tourProgressBar.style.width = `${((clamped + 1) / total) * 100}%`;
+
+  const chapters = getTourChapters(tour);
+  const activeChapterIndex = findChapterIndexForStep(chapters, clamped);
+  if (chapters.length > 0 && activeChapterIndex >= 0) {
+    dom.tourChapterRow.hidden = false;
+    dom.tourChapterTitle.textContent = chapters[activeChapterIndex].title;
+    dom.tourChapterCounter.textContent = `Chapter ${activeChapterIndex + 1} of ${chapters.length}`;
+  } else {
+    dom.tourChapterRow.hidden = true;
+    dom.tourChapterTitle.textContent = "";
+    dom.tourChapterCounter.textContent = "";
+  }
+  renderTourContents(tour, chapters, activeChapterIndex);
+
   dom.tourStepTitle.textContent = step.title || step.node || "";
   renderInlineCode(dom.tourStepBody, step.body || "");
   dom.tourPrev.disabled = clamped === 0;
   dom.tourNext.disabled = clamped === total - 1;
+  dom.tourWholePicture.hidden = clamped !== total - 1;
+
+  const trailExpanded = updateTourTrail(clamped);
+  if (trailExpanded) {
+    rebuildVisibleGraph();
+  }
 
   const nodeExists = Boolean(step.node && state.nodeById.has(step.node));
   const isMissing = step.status === "missing" || !nodeExists;
@@ -1475,8 +1721,12 @@ function exitTour(options = {}) {
   state.tourRequestSeq += 1;
   state.activeTour = null;
   state.tourStepIndex = 0;
+  state.tourTrailIds.clear();
+  state.tourTrailSteps = [];
   state.highlightLines = null;
+  setTourContentsOpen(false);
   dom.tourCard.hidden = true;
+  dom.tourWholePicture.hidden = true;
   renderToursMenu();
 
   for (const row of dom.panelSourceBox.querySelectorAll("tr.is-highlighted")) {
@@ -1487,10 +1737,10 @@ function exitTour(options = {}) {
     state.selectedId = null;
     dom.nodeDetails.hidden = true;
     dom.sidePanel.hidden = true;
-    triggerRedraw();
   } else if (!state.selectedId) {
     dom.sidePanel.hidden = true;
   }
+  triggerRedraw();
 
   if (updateHash) {
     syncHash(state.selectedId);
@@ -1687,12 +1937,16 @@ function bindControls() {
       closeToursDropdown();
     }
   });
+  dom.tourContentsToggle.addEventListener("click", () => {
+    setTourContentsOpen(!state.tourContentsOpen);
+  });
   dom.tourPrev.addEventListener("click", () => {
     if (state.activeTour) goToTourStep(state.tourStepIndex - 1);
   });
   dom.tourNext.addEventListener("click", () => {
     if (state.activeTour) goToTourStep(state.tourStepIndex + 1);
   });
+  dom.tourWholePicture.addEventListener("click", () => showWholeTourPicture());
   dom.tourExit.addEventListener("click", () => exitTour());
 
   // Side panel close
