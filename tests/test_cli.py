@@ -146,19 +146,19 @@ def test_describe_batch_applies_known_ids_in_one_locked_update(tmp_path, capsys,
     save = graph.save_graph
 
     @contextmanager
-    def tracked_lock(repo):
-        with lock(repo):
+    def tracked_lock(repo, *, data=None):
+        with lock(repo, data=data):
             events.append("lock")
             yield
         events.append("unlock")
 
-    def tracked_load(repo):
+    def tracked_load(repo, *, data=None):
         events.append("load")
-        return load(repo)
+        return load(repo, data=data)
 
-    def tracked_save(repo, updated_graph):
+    def tracked_save(repo, updated_graph, *, data=None):
         events.append("save")
-        save(repo, updated_graph)
+        save(repo, updated_graph, data=data)
 
     monkeypatch.setattr(graph, "_graph_writer", tracked_lock)
     monkeypatch.setattr(graph, "load_graph", tracked_load)

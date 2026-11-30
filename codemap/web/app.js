@@ -3,7 +3,7 @@
 /**
  * codemap web viewer
  *
- * Interactive Obsidian-like force-directed graph over `.codemap/graph.json`.
+ * Interactive Obsidian-like force-directed graph served by Codemap.
  * Fetches `/api/graph` (falling back to `./sample-graph.json` when served
  * standalone) and `/api/source?id=...` when a non-directory node is selected.
  */

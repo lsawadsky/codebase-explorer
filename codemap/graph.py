@@ -5,16 +5,15 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha1
 import json
-import os
 from pathlib import Path, PurePosixPath
 import posixpath
-from tempfile import NamedTemporaryFile
 
 from codemap.extract import Import, extract
-from codemap.walk import read_path_spec, walk_files
+from codemap.store import atomic_text, record_repo, store_dir, store_writer
+from codemap.walk import scope_specs, walk_files
 
 
-GRAPH_PATH = Path(".codemap/graph.json")
+GRAPH_PATH = Path("graph.json")
 TYPE_KINDS = {"class", "struct"}
 
 
@@ -150,10 +149,11 @@ def _call_links(nodes, symbols, method_owners, bases, module_bindings):
                 yield symbol_id, target, "calls"
 
 
-def build_graph(repo: Path, previous: dict | None = None) -> dict:
+def build_graph(repo: Path, previous: dict | None = None, *, data: Path | None = None) -> dict:
     """Build a fresh graph, carrying descriptions forward by node ID."""
     repo = repo.resolve()
-    shallow_spec = read_path_spec(repo / ".codemapshallow")
+    store = store_dir(repo, data=data)
+    shallow_specs = scope_specs(repo, store, "shallow")
     nodes = {".": _node(".", "dir", repo.name, ".", None, None)}
     children = defaultdict(list)
     imports = {}
@@ -166,14 +166,14 @@ def build_graph(repo: Path, previous: dict | None = None) -> dict:
         nodes[node["id"]] = node
         children[node["parent"]].append(node["id"])
 
-    for relative in walk_files(repo):
+    for relative in walk_files(repo, store=store):
         path = relative.as_posix()
         for directory in reversed(relative.parents):
             directory_id = directory.as_posix()
             if directory_id not in nodes:
                 add(_node(directory_id, "dir", directory.name, directory_id, directory.parent.as_posix(), None))
 
-        shallow = shallow_spec is not None and shallow_spec.match_file(path)
+        shallow = any(spec.match_file(path) for spec in shallow_specs)
         source = (repo / relative).read_bytes()
         result = extract(relative, source, shallow=shallow)
         line_count = source.count(b"\n") + (not source.endswith(b"\n"))
@@ -270,68 +270,59 @@ def build_graph(repo: Path, previous: dict | None = None) -> dict:
     }
 
 
-def load_graph(repo: Path) -> dict:
-    return json.loads((repo / GRAPH_PATH).read_text(encoding="utf-8"))
+def load_graph(repo: Path, *, data: Path | None = None) -> dict:
+    path = store_dir(repo, data=data) / GRAPH_PATH
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
-def save_graph(repo: Path, graph: dict):
+def save_graph(repo: Path, graph: dict, *, data: Path | None = None):
     """Replace the graph atomically so readers always see a complete scan."""
-    write_json(repo / GRAPH_PATH, graph)
+    store = store_dir(repo, data=data)
+    store.mkdir(parents=True, exist_ok=True)
+    record_repo(repo, store)
+    write_json(store / GRAPH_PATH, graph)
 
 
 def write_json(destination: Path, data: dict):
     """Create or replace a JSON file atomically."""
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = None
-    try:
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent, delete=False) as stream:
-            temporary = Path(stream.name)
-            json.dump(data, stream, indent=2)
-            stream.write("\n")
-        temporary.replace(destination)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    with atomic_text(destination) as stream:
+        json.dump(data, stream, indent=2)
+        stream.write("\n")
 
 
 @contextmanager
-def _graph_writer(repo: Path):
+def _graph_writer(repo: Path, *, data: Path | None = None):
     """Serialize graph writes and tour saves against the same graph snapshot."""
-    lock_path = (repo / GRAPH_PATH).with_suffix(".lock")
-    with lock_path.open("a+b") as lock:
-        if os.name == "nt":
-            import msvcrt
-
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(lock, fcntl.LOCK_EX)
+    with store_writer(store_dir(repo, data=data)):
         yield
 
 
-def scan(repo: Path) -> dict:
-    (repo / GRAPH_PATH).parent.mkdir(exist_ok=True)
-    with _graph_writer(repo):
+def scan(repo: Path, *, data: Path | None = None) -> dict:
+    if not repo.is_dir():
+        raise ValueError(f"Repository must be a directory: {repo}")
+    store = store_dir(repo, data=data)
+    store.mkdir(parents=True, exist_ok=True)
+    with _graph_writer(repo, data=store):
         try:
-            previous = load_graph(repo)
+            previous = load_graph(repo, data=store)
         except FileNotFoundError:
             previous = None
-        graph = build_graph(repo, previous)
-        save_graph(repo, graph)
+        graph = build_graph(repo, previous, data=store)
+        save_graph(repo, graph, data=store)
     return graph
 
 
-def describe(repo: Path, node_id: str, text: str):
-    if describe_batch(repo, {node_id: text}):
+def describe(repo: Path, node_id: str, text: str, *, data: Path | None = None):
+    if describe_batch(repo, {node_id: text}, data=data):
         raise ValueError(f"Unknown node: {node_id}")
 
 
-def describe_batch(repo: Path, descriptions: dict[str, str]) -> list[str]:
+def describe_batch(repo: Path, descriptions: dict[str, str], *, data: Path | None = None) -> list[str]:
     """Update known nodes in one transaction and return unknown IDs."""
-    with _graph_writer(repo):
-        graph = load_graph(repo)
+    store = store_dir(repo, data=data)
+    with _graph_writer(repo, data=store):
+        graph = load_graph(repo, data=store)
         nodes = {node["id"]: node for node in graph["nodes"]}
         unknown = []
         for node_id, text in descriptions.items():
@@ -342,7 +333,7 @@ def describe_batch(repo: Path, descriptions: dict[str, str]) -> list[str]:
             node["description"] = text
             node["described_hash"] = node["hash"]
         if len(unknown) < len(descriptions):
-            save_graph(repo, graph)
+            save_graph(repo, graph, data=store)
         return unknown
 
 

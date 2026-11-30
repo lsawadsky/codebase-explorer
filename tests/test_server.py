@@ -9,6 +9,7 @@ import pytest
 from codemap.cli import main
 from codemap.graph import load_graph, scan
 from codemap import server
+from codemap.store import store_dir
 from codemap.tours import TOURS_PATH, save_tour
 
 
@@ -152,7 +153,7 @@ def test_tours_http_api(tmp_path, request_from_repo):
     ]
     code, _, body = get("/api/tours/work%2Dflow")
     assert code == 200
-    stored = json.loads((tmp_path / TOURS_PATH / "work-flow.json").read_text())
+    stored = json.loads((store_dir(tmp_path) / TOURS_PATH / "work-flow.json").read_text())
     for step, status in zip(stored["steps"], ("ok", "stale", "missing")):
         step["status"] = status
     assert json.loads(body) == stored

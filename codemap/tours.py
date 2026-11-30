@@ -6,10 +6,11 @@ import json
 from pathlib import Path
 import re
 
-from codemap.graph import _graph_writer, load_graph, write_json
+from codemap.graph import load_graph, write_json
+from codemap.store import record_repo, store_dir, store_writer
 
 
-TOURS_PATH = Path(".codemap/tours")
+TOURS_PATH = Path("tours")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 
@@ -17,10 +18,10 @@ def _valid_slug(slug: object) -> bool:
     return isinstance(slug, str) and SLUG.fullmatch(slug) is not None
 
 
-def _tour_path(repo: Path, slug: str) -> Path:
+def _tour_path(store: Path, slug: str) -> Path:
     if not _valid_slug(slug):
         raise FileNotFoundError(f"Unknown tour: {slug}")
-    return repo / TOURS_PATH / f"{slug}.json"
+    return store / TOURS_PATH / f"{slug}.json"
 
 
 def _load_tour(path: Path) -> dict:
@@ -36,9 +37,9 @@ def _step_status(step: dict, node: dict | None) -> str:
     return "ok" if node["hash"] == step["hash"] else "stale"
 
 
-def list_tours(repo: Path, graph: dict) -> list[dict]:
+def list_tours(repo: Path, graph: dict, *, data: Path | None = None) -> list[dict]:
     """Return tour summaries in slug order."""
-    paths = sorted((repo / TOURS_PATH).glob("*.json"), key=lambda path: path.stem)
+    paths = sorted((store_dir(repo, data=data) / TOURS_PATH).glob("*.json"), key=lambda path: path.stem)
     if not paths:
         return []
     nodes = {node["id"]: node for node in graph["nodes"]}
@@ -59,9 +60,10 @@ def list_tours(repo: Path, graph: dict) -> list[dict]:
     return summaries
 
 
-def show_tour(repo: Path, slug: str, graph: dict, *, include_description: bool = False) -> dict:
+def show_tour(repo: Path, slug: str, graph: dict, *, include_description: bool = False,
+              data: Path | None = None) -> dict:
     """Read a tour and add step status, with descriptions for CLI readers."""
-    tour = _load_tour(_tour_path(repo, slug))
+    tour = _load_tour(_tour_path(store_dir(repo, data=data), slug))
     nodes = {node["id"]: node for node in graph["nodes"]}
     for step in tour["steps"]:
         node = nodes.get(step["node"])
@@ -118,13 +120,16 @@ def _validate(tour: object, nodes: dict) -> None:
         raise ValueError("\n".join(problems))
 
 
-def save_tour(repo: Path, tour: object) -> None:
+def save_tour(repo: Path, tour: object, *, data: Path | None = None) -> None:
     """Validate against the scanned graph and atomically save a stamped tour."""
-    with _graph_writer(repo):
-        graph = load_graph(repo)
+    store = store_dir(repo, data=data)
+    with store_writer(store):
+        graph = load_graph(repo, data=store)
         nodes = {node["id"]: node for node in graph["nodes"]}
         _validate(tour, nodes)
-        path = _tour_path(repo, tour["slug"])
+        path = _tour_path(store, tour["slug"])
+        if path.parent.is_symlink():
+            raise ValueError(f"Map tours directory cannot be a symlink: {path.parent}")
         now = datetime.now(timezone.utc).isoformat()
         try:
             created_at = _load_tour(path)["created_at"]
@@ -135,17 +140,22 @@ def save_tour(repo: Path, tour: object) -> None:
             saved = {field: step[field] for field in ("node", "title", "body", "lines") if field in step}
             saved["hash"] = nodes[step["node"]]["hash"]
             steps.append(saved)
+        record_repo(repo, store)
         write_json(path, {
             "slug": tour["slug"], "title": tour["title"], "summary": tour["summary"],
             "created_at": created_at, "updated_at": now, "steps": steps,
         })
 
 
-def remove_tour(repo: Path, slug: str) -> None:
+def remove_tour(repo: Path, slug: str, *, data: Path | None = None) -> None:
     """Delete a tour by slug."""
-    path = _tour_path(repo, slug)
-    with _graph_writer(repo):
+    store = store_dir(repo, data=data)
+    path = _tour_path(store, slug)
+    with store_writer(store):
+        if path.parent.is_symlink():
+            raise ValueError(f"Map tours directory cannot be a symlink: {path.parent}")
         try:
             path.unlink()
         except FileNotFoundError as error:
             raise FileNotFoundError(f"Unknown tour: {slug}") from error
+        record_repo(repo, store)

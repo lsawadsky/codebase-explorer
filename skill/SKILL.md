@@ -11,14 +11,18 @@ codebase. People read these descriptions in a graph viewer, so each one has to m
 
 ## Workflow
 
+**Hard rule.** Never create, edit, or delete files in the codebase being mapped. Use the Codemap CLI
+for all map and scope changes.
+
 ### Step 0: scope
 
-Run `codemap scan <repo>` to write `<repo>/.codemap/graph.json`. Review the largest-subtree hint and
-the directory names in the graph. Add gitignore-style patterns to the repo-root `.codemapshallow`
-for clearly vendored, generated or third-party code. Add patterns to `.codemapignore` for noise
-such as build outputs. Ask the user about code with unclear ownership before classifying it. Keep
-existing rules and rescan with `codemap scan <repo>` before annotating. Scans carry existing
-descriptions forward and should be repeated after code changes.
+Run `codemap scan <repo>` and review the largest-subtree hint and directory names in the graph.
+Check existing rules with `codemap scope list --repo <repo>`. Use
+`codemap scope shallow '/vendor/' --repo <repo>` for clearly vendored, generated or third-party code,
+and `codemap scope ignore '/build/' --repo <repo>` for noise such as build outputs. Use the actual
+paths or gitignore patterns for the repo and quote them so the shell preserves them. Ask the user
+about code with unclear ownership before classifying it. Rescan with `codemap scan <repo>` before
+annotating. Scans carry existing descriptions forward and should be repeated after code changes.
 
 ### Annotation
 
@@ -113,4 +117,5 @@ update their targets, line ranges and explanations as needed, then save and chec
 ## Efficiency
 
 - For stale nodes, revise the old description. `show` lists descriptions for immediate children.
-  Look up nested symbol descriptions by ID in `.codemap/graph.json` if needed.
+  Look up nested symbol descriptions by ID in the store's `graph.json` if needed.
+  Find the store with `codemap where --repo <repo>`.

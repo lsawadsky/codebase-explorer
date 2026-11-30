@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from codemap.graph import find_node, load_graph, read_source, status
+from codemap.store import store_dir
 from codemap.tours import list_tours, show_tour
 
 
@@ -16,8 +17,9 @@ TOURS_ENDPOINT = "/api/tours"
 
 
 class _Handler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, repo: Path, **kwargs):
+    def __init__(self, *args, repo: Path, data: Path | None = None, **kwargs):
         self.repo = repo
+        self.data = data
         super().__init__(*args, directory=str(WEB_ROOT), **kwargs)
 
     def _respond(self, code: HTTPStatus, content_type: str, body: bytes):
@@ -33,10 +35,10 @@ class _Handler(SimpleHTTPRequestHandler):
     def _tours(self, path, graph):
         try:
             if path == TOURS_ENDPOINT:
-                result = list_tours(self.repo, graph)
+                result = list_tours(self.repo, graph, data=self.data)
             else:
                 slug = unquote(path.removeprefix(TOURS_ENDPOINT + "/"))
-                result = show_tour(self.repo, slug, graph)
+                result = show_tour(self.repo, slug, graph, data=self.data)
         except FileNotFoundError as error:
             self._json({"error": str(error)}, HTTPStatus.NOT_FOUND)
         except (OSError, ValueError) as error:
@@ -46,7 +48,7 @@ class _Handler(SimpleHTTPRequestHandler):
 
     def _api(self, request):
         try:
-            graph = load_graph(self.repo)
+            graph = load_graph(self.repo, data=self.data)
         except FileNotFoundError:
             self._json({"error": "Graph not found. Run codemap scan first."}, HTTPStatus.NOT_FOUND)
             return
@@ -87,6 +89,6 @@ class _Handler(SimpleHTTPRequestHandler):
             super().do_GET()
 
 
-def make_server(repo: Path, port: int = 8765) -> ThreadingHTTPServer:
-    handler = partial(_Handler, repo=repo.resolve())
+def make_server(repo: Path, port: int = 8765, *, data: Path | None = None) -> ThreadingHTTPServer:
+    handler = partial(_Handler, repo=repo.resolve(), data=store_dir(repo, data=data))
     return ThreadingHTTPServer(("127.0.0.1", port), handler)

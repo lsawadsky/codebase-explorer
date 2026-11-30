@@ -7,6 +7,7 @@ import pytest
 
 from codemap.cli import main
 from codemap.graph import describe, scan
+from codemap.store import store_dir
 from codemap.tours import TOURS_PATH, list_tours, remove_tour, save_tour, show_tour
 
 
@@ -32,7 +33,7 @@ def test_tour_storage_and_status(tmp_path, example):
     tour.update(created_at="from input", updated_at="from input")
     tour["steps"][1].update(hash="from input", status="from input", description="from input")
     save_tour(tmp_path, tour)
-    path = tmp_path / TOURS_PATH / "work-flow.json"
+    path = store_dir(tmp_path) / TOURS_PATH / "work-flow.json"
     saved = json.loads(path.read_text())
     assert saved["created_at"] == saved["updated_at"]
     assert datetime.fromisoformat(saved["created_at"]).utcoffset().total_seconds() == 0
@@ -75,10 +76,10 @@ def test_tour_validation_reports_all_problems_without_writing(tmp_path, example)
         save_tour(tmp_path, {**tour, "steps": []})
     with pytest.raises(ValueError, match="slug must match"):
         save_tour(tmp_path, {**tour, "slug": "../escape"})
-    assert not (tmp_path / TOURS_PATH).exists()
+    assert not (store_dir(tmp_path) / TOURS_PATH).exists()
 
     save_tour(tmp_path, tour)
-    path = tmp_path / TOURS_PATH / "work-flow.json"
+    path = store_dir(tmp_path) / TOURS_PATH / "work-flow.json"
     original = path.read_bytes()
     step = tour["steps"][1]
     invalid = {**tour, "title": " ", "summary": None, "steps": [

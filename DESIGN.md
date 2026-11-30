@@ -11,7 +11,7 @@
 
 ## Components
 
-1. **Extractor** (`codemap scan <repo>`): walks the repo using `.gitignore` and `.codemapignore`, parses supported files with tree-sitter at the depth selected by `.codemapshallow`, and writes `.codemap/graph.json` in the target repo.
+1. **Extractor** (`codemap scan <repo>`) walks the repo using `.gitignore` and the ignore scope, parses supported files with tree-sitter at the depth selected by the shallow scope, and writes `graph.json` in the map store.
 2. **Annotation CLI**: `codemap todo` lists nodes whose description is missing or stale; `codemap show <id>` prints a node with its source; `codemap describe <id> "<text>"` stores a description.
 3. **Viewer** (`codemap serve`): a static web page with a force-directed graph, search, layer toggles, and a side panel showing the selected node's description and source.
 4. **Skill** (`skill/SKILL.md`): tells an agent how to map a codebase. It works bottom-up (symbols → files → dirs) so each parent's description can summarise its children's.
@@ -39,7 +39,17 @@ Edge: `{ "source", "target", "kind": "contains | imports | calls | inherits" }`.
 
 ## Contracts (binding)
 
-### `.codemap/graph.json`
+### Map store
+
+All commands use the same store for a repository. Codemap resolves the repository's absolute path, following symlinks, and selects the store in this order.
+
+1. `--data DIR`, which can appear before or after a subcommand, then the `CODEMAP_DATA` environment variable. Each sets the full store path.
+2. A preexisting `<repo>/.codemap/` directory, which opts the repository into storing its map locally.
+3. `${XDG_DATA_HOME:-~/.local/share}/codemap/<repo basename>-<hash>/`, where `<hash>` is the first ten hex characters of the SHA-1 of the resolved absolute repository path.
+
+The store holds `graph.json`, `graph.lock`, `tours/`, optional `shallow` and `ignore` files, and a `repo.txt` that records the absolute repository path. Store writes within the mapped tree are confined to the preexisting, non-symlink `.codemap/` directory. All other repository access is read-only.
+
+### `graph.json`
 ```json
 {
   "version": 1,
@@ -59,7 +69,7 @@ Node fields (all present; use null when not applicable):
 - `hash`: sha1 hex. For files/symbols, it hashes the source text of the span. For dirs, it hashes the sorted child ids. The root is covered too.
 - `description`, `described_hash`: strings or null. `scan` carries both over from the previous graph.json for ids that still exist.
 - `signature`: one-line declaration text, e.g. `def parse(self, text: str) -> Tree`, or null.
-- `shallow`: boolean for files and dirs, null for symbols. A file is shallow when matched by `.codemapshallow`. A dir is shallow when it has at least one scanned file and all its descendant files are shallow.
+- `shallow`: boolean for files and dirs, null for symbols. A file is shallow when matched by the shallow scope. A dir is shallow when it has at least one scanned file and all its descendant files are shallow.
 
 Edge: `{"source": id, "target": id, "kind": "contains" | "imports" | "calls" | "inherits"}`.
 - `contains`: parent → child, for every node except the root.
@@ -67,12 +77,15 @@ Edge: `{"source": id, "target": id, "kind": "contains" | "imports" | "calls" | "
 - `inherits`: class → class (Python bases; C++ base clauses). It is resolved by simple name only when that name is unique among class/struct nodes.
 - `calls`: function/method → function/method. Bare calls match a unique non-method function by simple name, preferring the caller's file. Python `self.foo()` and `cls.foo()`, and C++ `this->foo()` and bare calls in methods, look for a unique method on the same class or its resolved bases first. Bare C++ calls can fall back to non-method functions when no member matches. Other receivers must name an imported repo module with a unique top-level function of that name. Constructors, ambiguous targets, and self-loops are omitted, with one edge per pair.
 
-The root `.codemapignore` and `.codemapshallow` use gitignore syntax, including `!` exceptions, with paths relative to the repo root. `.codemapignore` prunes matching paths independently of `.gitignore` (including nested `.gitignore` files). As with `.gitignore`, to reinclude a descendant, its parent directory must be traversable. `.git`, `.codemap/`, and common vendored dirs (`node_modules`, `.venv`, `venv`, `__pycache__`) are also skipped. Dirs that contain no scanned files are dropped, except for the root.
+The scope is the union of the matches from the repo-root `.codemapignore` and `.codemapshallow` and the store's `ignore` and `shallow`. All four files use gitignore syntax with paths relative to the repo root. Each `!` exception applies within its own file. Ignore scope prunes matching paths independently of `.gitignore` (including nested `.gitignore` files). As with `.gitignore`, to reinclude a descendant, its parent directory must be traversable. `.git`, `.codemap/`, and common vendored dirs (`node_modules`, `.venv`, `venv`, `__pycache__`) are also skipped. Dirs that contain no scanned files are dropped, except for the root.
 
 Shallow matching applies to each surviving file. Shallow files retain their nodes and resolved import edges in both directions. Symbol extraction and call and inheritance links use the retained symbols, so calls and inherits into shallow files are omitted. Unsupported files still become file nodes with `language: null` and no symbols.
 
 ### CLI (`codemap`)
-- `codemap scan [REPO=.]` writes `REPO/.codemap/graph.json` and prints counts for nodes by kind, edges by kind, and descriptions as `Descriptions: missing=N, stale=N, optional=N`. The missing and stale counts match the untruncated `todo` list. The optional count includes all shallow nodes excluded by the shallow eligibility rule, regardless of their description status. It also prints up to ten non-root dirs ranked by descendant node count, breaking ties by path. A dir is omitted when one immediate child dir's subtree (including that child dir) accounts for at least 90% of its descendants.
+- `codemap scan [REPO=.]` writes `graph.json` in the store and prints counts for nodes by kind, edges by kind, and descriptions as `Descriptions: missing=N, stale=N, optional=N`. The missing and stale counts match the untruncated `todo` list. The optional count includes all shallow nodes excluded by the shallow eligibility rule, regardless of their description status. It also prints up to ten non-root dirs ranked by descendant node count, breaking ties by path. A dir is omitted when one immediate child dir's subtree (including that child dir) accounts for at least 90% of its descendants.
+- `codemap where [--repo .]` prints the absolute store path and leaves the filesystem unchanged.
+- `codemap scope shallow|ignore PATTERN... [--repo .]` appends patterns to the corresponding store file, skipping duplicates in that file and preserving order.
+- `codemap scope list [--repo .]` prints scope rules as `kind<TAB>file<TAB>pattern`, including negations and their originating files.
 - `codemap todo [--repo .] [--limit N] [--json] [--by-file | --by-depth]` lists nodes needing a description (`description` is null or `hash != described_hash`). Among shallow nodes, only the topmost shallow dirs are eligible. Their descendants and individually matched shallow files are omitted, and `describe` still accepts their IDs. The default `--by-file` groups each file's symbols before its file node and puts children before parents. It orders files by directory depth, deepest first, then lists directories deepest first. `--by-depth` lists all symbols, then all files, then all directories, each group deepest first. Both modes break depth ties by ID (by file ID when ordering file groups). `--limit` applies after sorting. Text output uses `id<TAB>kind<TAB>status`, and `--json` emits an array of objects with those three fields in the same order. Status is `missing` or `stale`.
 - `codemap show ID [--repo .] [--json] [--lines A-B]` prints the node's fields, its source text, its children with their descriptions, and its cross-link edges in and out. Without `--lines`, file source is capped at 400 lines and includes a note with the next range. `--lines` uses inclusive, positive, file-relative line numbers in both output formats and shows the part of the range within the node's source span, with no 400-line cap. A range that misses the span or asks for directory source is an error.
 - `codemap describe ID TEXT [--repo .]`: sets `description = TEXT` and `described_hash = hash`. `TEXT` may be `-` to read from stdin.
@@ -87,7 +100,7 @@ Shallow matching applies to each surviving file. Shallow files retain their node
 ### Guided tours
 A tour is an ordered walk through the graph that teaches one thing, such as "architecture overview" or
 "how a request flows from X to Y". An agent writes it after the descriptions exist. Tours live in
-`.codemap/tours/<slug>.json`, where slug matches `[a-z0-9][a-z0-9-]*`:
+`tours/<slug>.json` in the store, where slug matches `[a-z0-9][a-z0-9-]*`:
 ```json
 {
   "slug": "architecture",

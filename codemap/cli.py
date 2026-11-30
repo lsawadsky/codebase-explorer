@@ -11,7 +11,9 @@ from codemap.graph import (
     describe, describe_batch, description_work_status, find_node, load_graph, read_source, scan, todo,
 )
 from codemap.server import make_server
+from codemap.store import SCOPE_KINDS, store_dir
 from codemap.tours import list_tours, remove_tour, save_tour, show_tour
+from codemap.walk import add_scope, list_scope
 
 
 def _counts(label, values):
@@ -43,13 +45,13 @@ def _largest_subtrees(nodes):
 
 
 def _scan(args):
-    graph = scan(args.repo)
+    graph = scan(args.repo, data=args.data)
     _counts("Nodes", (node["kind"] for node in graph["nodes"]))
     _counts("Edges", (edge["kind"] for edge in graph["edges"]))
     nodes = {node["id"]: node for node in graph["nodes"]}
     counts = Counter(description_work_status(node, nodes) for node in nodes.values())
     print(f"Descriptions: missing={counts['missing']}, stale={counts['stale']}, optional={counts['optional']}")
-    if tours := list_tours(args.repo, graph):
+    if tours := list_tours(args.repo, graph, data=args.data):
         stale = sum(tour["stale"] for tour in tours)
         missing = sum(tour["missing"] for tour in tours)
         print(f"Tours: {len(tours)} ({stale} stale steps, {missing} missing steps)")
@@ -60,7 +62,7 @@ def _scan(args):
 
 
 def _todo(args):
-    pending = todo(load_graph(args.repo), by_file=args.by_file)[:args.limit]
+    pending = todo(load_graph(args.repo, data=args.data), by_file=args.by_file)[:args.limit]
     if args.json:
         print(json.dumps(pending, indent=2))
     else:
@@ -78,7 +80,7 @@ def _line_range(value):
 
 
 def _show(args):
-    graph = load_graph(args.repo)
+    graph = load_graph(args.repo, data=args.data)
     node = find_node(graph, args.id)
     children = [child for child in graph["nodes"] if child["parent"] == args.id]
     edges = [edge for edge in graph["edges"] if edge["kind"] != "contains"
@@ -117,7 +119,7 @@ def _show(args):
 def _describe(args):
     if not args.batch:
         description = sys.stdin.read() if args.text == "-" else args.text
-        describe(args.repo, args.id, description)
+        describe(args.repo, args.id, description, data=args.data)
         return 0
 
     descriptions = {}
@@ -134,14 +136,15 @@ def _describe(args):
             raise ValueError(f"Expected string 'id' and 'description' on stdin line {number}")
         descriptions[record["id"]] = record["description"]
 
-    unknown = describe_batch(args.repo, descriptions)
+    unknown = describe_batch(args.repo, descriptions, data=args.data)
     for node_id in unknown:
         print(f"codemap: Unknown node: {node_id}", file=sys.stderr)
     return int(bool(unknown))
 
 
 def _tour_list(args):
-    tours = list_tours(args.repo, load_graph(args.repo))
+    graph = load_graph(args.repo, data=args.data)
+    tours = list_tours(args.repo, graph, data=args.data)
     if args.json:
         print(json.dumps(tours, indent=2))
     else:
@@ -152,7 +155,8 @@ def _tour_list(args):
 
 
 def _tour_show(args):
-    tour = show_tour(args.repo, args.slug, load_graph(args.repo), include_description=True)
+    graph = load_graph(args.repo, data=args.data)
+    tour = show_tour(args.repo, args.slug, graph, include_description=True, data=args.data)
     if args.json:
         print(json.dumps(tour, indent=2))
         return
@@ -175,11 +179,11 @@ def _tour_save(args):
         tour = json.load(sys.stdin)
     except json.JSONDecodeError as error:
         raise ValueError(f"Invalid tour JSON on stdin: {error}") from error
-    save_tour(args.repo, tour)
+    save_tour(args.repo, tour, data=args.data)
 
 
 def _tour_rm(args):
-    remove_tour(args.repo, args.slug)
+    remove_tour(args.repo, args.slug, data=args.data)
 
 
 def _add_tour_commands(commands):
@@ -201,7 +205,7 @@ def _add_tour_commands(commands):
 
 
 def _serve(args):
-    with make_server(args.repo, args.port) as server:
+    with make_server(args.repo, args.port, data=args.data) as server:
         host, port = server.server_address
         url = f"http://{host}:{port}/"
         print(f"Serving {url}", flush=True)
@@ -213,8 +217,38 @@ def _serve(args):
             pass
 
 
+def _where(args):
+    print(store_dir(args.repo, data=args.data))
+
+
+def _scope_add(args):
+    add_scope(args.repo, args.scope_command, args.patterns, data=args.data)
+
+
+def _scope_list(args):
+    store = store_dir(args.repo, data=args.data)
+    for kind in SCOPE_KINDS:
+        for path, pattern in list_scope(args.repo, store, kind):
+            print(f"{kind}\t{path}\t{pattern}")
+
+
+def _add_scope_commands(commands):
+    scope_parser = commands.add_parser("scope", help="Manage map scope")
+    subcommands = scope_parser.add_subparsers(dest="scope_command", required=True)
+    list_parser = subcommands.add_parser("list", help="List scope patterns and their files")
+    list_parser.add_argument("--repo", type=Path, default=Path("."))
+    list_parser.set_defaults(run=_scope_list)
+    for kind in SCOPE_KINDS:
+        command = subcommands.add_parser(kind, help=f"Append {kind} patterns")
+        command.add_argument("patterns", nargs="+", metavar="PATTERN")
+        command.add_argument("--repo", type=Path, default=Path("."))
+        command.set_defaults(run=_scope_add)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="codemap")
+    global_options = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    global_options.add_argument("--data", type=Path, metavar="DIR", help="Use this map data directory")
+    parser = argparse.ArgumentParser(prog="codemap", parents=[global_options], allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
 
     scan_parser = commands.add_parser("scan", help="Scan a repository")
@@ -242,21 +276,28 @@ def main(argv: list[str] | None = None) -> int:
     describe_parser.set_defaults(run=_describe, command="describe")
 
     _add_tour_commands(commands)
+    _add_scope_commands(commands)
+
+    where_parser = commands.add_parser("where", help="Print the map data directory")
+    where_parser.set_defaults(run=_where)
 
     serve_parser = commands.add_parser("serve", help="Serve the local viewer")
     serve_parser.add_argument("--port", type=int, default=8765)
     serve_parser.add_argument("--no-open", action="store_true")
     serve_parser.set_defaults(run=_serve)
 
-    for command in (todo_parser, show_parser, describe_parser, serve_parser):
+    for command in (todo_parser, show_parser, describe_parser, serve_parser, where_parser):
         command.add_argument("--repo", type=Path, default=Path("."))
 
     argv = sys.argv[1:] if argv is None else argv
+    # Consume global options in any position, including within nested subcommands.
+    options, argv = global_options.parse_known_args(argv)
     if argv[:1] == ["describe"]:
         # Keep supporting --repo between ID and TEXT when both positionals are optional.
         args = describe_parser.parse_intermixed_args(argv[1:])
     else:
         args = parser.parse_args(argv)
+    args.data = options.data
     if args.command == "todo" and args.limit is not None and args.limit < 0:
         todo_parser.error("--limit must be nonnegative")
     if args.command == "describe":
