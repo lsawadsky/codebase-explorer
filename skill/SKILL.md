@@ -51,31 +51,59 @@ annotating. Scans carry existing descriptions forward and should be repeated aft
 
 ## What a good description says
 
-Write for someone learning the codebase. Explain purpose and role, not a line-by-line recap.
+**Audience:** a capable programmer who is new to this codebase *and* may not know its libraries,
+frameworks, tools, protocols or domain. Never assume they know how a dependency works. The goal is that
+someone could read the map from the root down and actually understand the system, without looking
+things up.
 
-- **function / method** (1–3 sentences): what it does and returns, important side effects (I/O,
-  mutation, raising), and when or why it's called. Mention a notable algorithm or invariant.
-- **class / struct / enum** (2–4 sentences): what it represents, what state it holds, its
-  main responsibilities and collaborators, and how it is typically used.
-- **file** (2–4 sentences): what lives here and why it is its own module, its main entry points, and
-  what it depends on or is used by.
-- **dir** (2–5 sentences): the subsystem's role in the project, how its children divide the work, and
-  where a newcomer should start reading. The root dir describes the whole project: what it is,
-  its architecture, and the main flow.
+**Explain, don't label.**
+- The first time a description relies on an outside concept (a library, framework feature, tool,
+  protocol, hardware term or domain idea), say in plain words what it is and what it does *here*.
+  Examples:
+  - Not "pytest fixture", but "a pytest fixture (a function pytest runs automatically to prepare
+    something a test asks for by naming it as a parameter)".
+  - Not "sends a CAN frame", but "sends a CAN frame (a short message on the CAN bus, the shared
+    two-wire network the boards use to talk to each other)".
+- Spell out acronyms on first use in each description: "ADC (analog-to-digital converter)". Each
+  description is read on its own, so don't rely on another node having explained a term.
+- Explain *why* as well as *what*: the problem the code solves, why it is built this way, and what
+  would break without it.
+- Describe the mechanism concretely. Say what goes in, what comes out, what changes, and in what
+  order. Don't hide it behind words like "handles", "manages", "processes" or "orchestrates".
+- Prefer plain words over jargon even for programming terms ("runs once before each test" over
+  "per-test setup hook").
+
+Length is fine: clarity beats brevity.
+- **function / method** (2–5 sentences): what it does step by step at a high level, its inputs and
+  return value, side effects (files, network, hardware, global state, raised errors), and who calls
+  it and why.
+- **class / struct / enum** (3–6 sentences): what real-world thing or concept it represents, the
+  state it holds, its main operations, how it is created and used, and the outside concepts needed
+  to understand it.
+- **file** (3–6 sentences): why this module exists, what it contains, how it fits with its
+  neighbours, and any background a newcomer needs before reading it.
+- **dir** (4–8 sentences): the subsystem's job in plain terms, the background concepts it relies on
+  (briefly explained), how its children divide the work, and a suggested reading order.
+- **root dir** (one or two short paragraphs): what the project is and the problem it solves, the
+  main technologies it uses with a one-line explanation of each, the architecture, the main flow,
+  and where to start reading.
 
 Rules:
 - Be specific to this code. Don't write "This function handles data processing." Write
-  "Parses a `.ini` file into nested dicts; raises `ConfigError` on duplicate keys."
+  "Reads a `.ini` config file into nested dictionaries (one per section) and raises `ConfigError`
+  if a key appears twice, so typos in config files fail loudly instead of silently overriding."
 - Don't repeat the name or the signature. The viewer already shows them.
-- Only state what you checked in the source or the child descriptions. If something is unclear,
-  say so briefly ("purpose unclear; only called from tests").
+- Only state what you checked in the source, its dependencies' usage in the source, or the child
+  descriptions. If something is unclear, say so ("purpose unclear; only called from tests").
 - Use plain prose. Inline `code` for identifiers is fine. No headings and no bullet lists.
-- Trivial nodes (getters, `__init__.py` re-exports, tiny helpers) get one short sentence.
+- Truly trivial nodes (simple getters, `__init__.py` re-exports) may be one or two sentences, but
+  still explain any concept they depend on.
 
 ## Writing guided tours
 
 Start when `codemap todo --repo <repo>` is empty. Choose 2–4 tours that fit the codebase and give
-each one a clear learning goal. An architecture overview can start at the entry points, visit the
+each one a clear learning goal. Tour steps follow the same audience rules as descriptions: explain
+every outside concept the first time the tour relies on it, in plain words. An architecture overview can start at the entry points, visit the
 main subsystems, and show how they connect. One or two flow tours can follow a concrete path from
 start to finish, such as what happens when a test runs or how a message travels between components.
 A tour for common changes can show where to start reading for each kind of change.
