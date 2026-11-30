@@ -84,3 +84,8 @@ Skipped: everything matched by `.gitignore` (root and nested), `.git/`, `.codema
 - Learning features: personal notes per node, guided tours, quizzes.
 - More languages.
 - Obsidian vault export.
+- CLI friction found while dogfooding the skill:
+  - `todo --by-file`: group a file's symbols together while keeping children before parents.
+  - `show --lines A-B`: page through files over 400 lines.
+  - `describe --batch`: take many descriptions at once (JSON or TSV on stdin) and save them in one locked write.
+- Viewer: deep-linking to a node (`#id` in the URL).
