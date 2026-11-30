@@ -91,6 +91,9 @@ def test_show_pages_files_and_uses_file_relative_symbol_lines(tmp_path, capsys):
     assert "Use --lines 401-405 for the next page." in output
     assert "# line 400\n" in output and "# line 401\n" not in output
 
+    assert main([*show, "long.py", "--lines", "1-200"]) == 0
+    assert "Use --lines 201-400 for the next page." in capsys.readouterr().out
+
     assert main([*show, "long.py", "--lines", "401-405", "--json"]) == 0
     page = json.loads(capsys.readouterr().out)["source"]
     assert (page["start"], page["end"], page["text"]) == (401, 405, "".join(lines[400:]))

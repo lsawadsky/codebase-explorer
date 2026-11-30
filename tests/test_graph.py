@@ -342,7 +342,7 @@ def test_cli_describe_rescan_todo_and_show(tmp_path, capsys, monkeypatch):
     assert main(["show", "long.txt"]) == 0
     output = capsys.readouterr().out
     assert output.count("line\n") == 400
-    assert "Source capped at 400 lines." in output
+    assert "Showing lines 1–400 of 401." in output
 
 
 def test_concurrent_graph_updates_keep_each_description(tmp_path):

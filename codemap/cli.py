@@ -79,10 +79,12 @@ def _show(args):
     if node["span"] is not None or args.lines is not None:
         limit = 400 if node["kind"] == "file" and args.lines is None else None
         source = read_source(args.repo, node, limit, line_range=args.lines)
-        if limit is not None and source["end"] < node["span"][1]:
+        page = limit or (args.lines[1] - args.lines[0] + 1 if args.lines else None)
+        if page and node["span"] and source["end"] < node["span"][1]:
             next_start = source["end"] + 1
-            next_end = min(node["span"][1], source["end"] + limit)
-            source["note"] = f"Source capped at {limit} lines. Use --lines {next_start}-{next_end} for the next page."
+            next_end = min(node["span"][1], source["end"] + page)
+            source["note"] = (f"Showing lines {source['start']}–{source['end']} of {node['span'][1]}. "
+                              f"Use --lines {next_start}-{next_end} for the next page.")
 
     if args.json:
         print(json.dumps({"node": node, "source": source, "children": children, "edges": edges}, indent=2))
