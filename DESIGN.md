@@ -36,6 +36,49 @@ A description is **stale** when `hash != described_hash`. Re-running `scan` keep
 
 Edge: `{ "source", "target", "kind": "contains | imports | calls | inherits" }`. `contains` edges form the tree. Cross-link edges are best-effort: they are resolved by name within the repo, and unresolved ones are dropped.
 
+## Contracts (binding)
+
+### `.codemap/graph.json`
+```json
+{
+  "version": 1,
+  "root_name": "<basename of the scanned repo>",
+  "scanned_at": "<ISO-8601>",
+  "nodes": [ <Node> ],
+  "edges": [ <Edge> ]
+}
+```
+Node fields (all present; use null when not applicable):
+- `id` (string): dir = repo-relative POSIX path, with `"."` for the root; file = repo-relative path; symbol = `"<file path>::<Qualified.Name>"` (nested names joined with `.`, e.g. `a.py::Parser.parse`, `x.cpp::ns.Widget.draw`). For C/C++ overloads or duplicate names, append `#2`, `#3`, … in source order.
+- `kind`: one of `dir, file, namespace, class, struct, enum, function, method`
+- `name`: short display name. `path`: repo-relative file or dir path.
+- `language`: `"python" | "c" | "cpp" | null` (files and symbols).
+- `span`: `[start_line, end_line]`, 1-based and inclusive; null for dirs.
+- `parent`: id of the containing node; null only for the root.
+- `hash`: sha1 hex. For files/symbols, it hashes the source text of the span. For dirs, it hashes the sorted child ids. The root is covered too.
+- `description`, `described_hash`: strings or null. `scan` carries both over from the previous graph.json for ids that still exist.
+- `signature`: one-line declaration text, e.g. `def parse(self, text: str) -> Tree`, or null.
+
+Edge: `{"source": id, "target": id, "kind": "contains" | "imports" | "calls" | "inherits"}`.
+- `contains`: parent → child, for every node except the root.
+- `imports`: file → file. Python `import`/`from` statements resolved to a file in the repo (module or package `__init__.py`); C/C++ `#include "..."` resolved relative to the including file, then the repo root.
+- `inherits`: class → class (Python bases; C++ base clauses). It is resolved by simple name only when that name is unique among class/struct nodes.
+- `calls`: function/method → function/method. Calls are resolved by simple name only when that name is unique among function/method nodes. One edge per pair, no self-loops.
+
+Skipped: everything matched by `.gitignore` (root and nested), `.git/`, `.codemap/`, and common vendored dirs (`node_modules`, `.venv`, `venv`, `__pycache__`, `build`, `dist`). Dirs that end up containing no files are dropped. Unsupported files still become file nodes with `language: null` and no symbols.
+
+### CLI (`codemap`)
+- `codemap scan [REPO=.]`: writes `REPO/.codemap/graph.json` and prints counts: nodes by kind, edges by kind, and how many nodes are stale/undescribed.
+- `codemap todo [--repo .] [--limit N] [--json]`: lists nodes needing a description (`description` is null, or `hash != described_hash`), **deepest first** (symbols before files before dirs; children before parents). Each line shows `id<TAB>kind<TAB>status(missing|stale)`.
+- `codemap show ID [--repo .] [--json]`: prints the node's fields, its source text (for files, capped at 400 lines with a note), its children with their descriptions, and its cross-link edges in and out.
+- `codemap describe ID TEXT [--repo .]`: sets `description = TEXT` and `described_hash = hash`. `TEXT` may be `-` to read from stdin.
+- `codemap serve [--repo .] [--port 8765] [--no-open]`: binds 127.0.0.1 and serves the viewer.
+
+### HTTP API (served by `codemap serve`)
+- `GET /` plus static files from `codemap/web/`.
+- `GET /api/graph`: the graph.json content, with every node gaining `"status": "ok" | "missing" | "stale"`.
+- `GET /api/source?id=<url-encoded id>`: returns `{"id", "path", "start", "end", "language", "text"}`. For dirs, it returns 404 JSON `{"error": ...}`.
+
 ## Open for later
 
 - Learning features: personal notes per node, guided tours, quizzes.
