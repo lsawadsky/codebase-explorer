@@ -2,12 +2,34 @@
   {
     "slug": "signal-flow",
     "title": "Audio signal flow",
+    "kind": "architecture",
     "summary": "Follow a synth render from the CLI entry point through graph assembly, block rendering, oscillation, and low-pass filtering.",
     "created_at": "2026-11-30T10:35:00Z",
     "updated_at": "2026-11-30T10:35:00Z",
+    "chapters": [
+      { "title": "Entry point", "start": 1, "count": 1 },
+      { "title": "Rendering engine", "start": 2, "count": 2 },
+      { "title": "Signal processors", "start": 4, "count": 2 }
+    ],
+    "coverage": {
+      "covered": 3,
+      "total": 12,
+      "uncovered": [
+        ".",
+        "core",
+        "core/include",
+        "src",
+        "tests",
+        "core/dsp.cpp",
+        "core/include/dsp.h",
+        "core/mixer.c",
+        "tests/test_engine.py"
+      ]
+    },
     "steps": [
       {
         "node": "src/cli.py::main",
+        "chapter": "Entry point",
         "title": "Entry point parses flags and starts rendering",
         "body": "Everything begins in `main`, which reads CLI options with `parse_args`, constructs a default patch, and writes the rendered samples to disk.",
         "lines": [45, 62],
@@ -16,6 +38,7 @@
       },
       {
         "node": "src/engine.py::build_default_graph",
+        "chapter": "Rendering engine",
         "title": "Assemble the default synth chain",
         "body": "`build_default_graph` creates an `AudioEngine` and wires a 440 Hz `Oscillator` into a `LowPassFilter` via `add_node`.",
         "lines": [118, 138],
@@ -24,6 +47,7 @@
       },
       {
         "node": "src/engine.py::AudioEngine.render",
+        "chapter": "Rendering engine",
         "title": "Drive blocks through each AudioNode",
         "body": "`AudioEngine.render` slices the requested duration into fixed-size blocks and passes each buffer sequentially through every registered node, clamping the final output.",
         "lines": [64, 92],
@@ -32,6 +56,7 @@
       },
       {
         "node": "src/nodes.py::Oscillator.process",
+        "chapter": "Signal processors",
         "title": "Generate the raw waveform",
         "body": "The first node in the chain is `Oscillator.process`, which advances its internal phase accumulator per sample and evaluates the chosen waveform.",
         "lines": [46, 56],
@@ -40,6 +65,7 @@
       },
       {
         "node": "src/nodes.py::LowPassFilter.process",
+        "chapter": "Signal processors",
         "title": "Smooth high frequencies with the low-pass filter",
         "body": "Finally, `LowPassFilter.process` applies exponential smoothing across the buffer to attenuate frequencies above the cutoff and calls `clamp_sample` on the result.",
         "lines": [86, 101],
