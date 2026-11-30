@@ -5,12 +5,14 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from codemap.graph import find_node, load_graph, read_source, status
+from codemap.tours import list_tours, show_tour
 
 
 WEB_ROOT = Path(__file__).with_name("web")
+TOURS_ENDPOINT = "/api/tours"
 
 
 class _Handler(SimpleHTTPRequestHandler):
@@ -25,8 +27,22 @@ class _Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, body: dict, code: HTTPStatus = HTTPStatus.OK):
+    def _json(self, body: dict | list, code: HTTPStatus = HTTPStatus.OK):
         self._respond(code, "application/json; charset=utf-8", json.dumps(body).encode("utf-8"))
+
+    def _tours(self, path, graph):
+        try:
+            if path == TOURS_ENDPOINT:
+                result = list_tours(self.repo, graph)
+            else:
+                slug = unquote(path.removeprefix(TOURS_ENDPOINT + "/"))
+                result = show_tour(self.repo, slug, graph)
+        except FileNotFoundError as error:
+            self._json({"error": str(error)}, HTTPStatus.NOT_FOUND)
+        except (OSError, ValueError) as error:
+            self._json({"error": str(error)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+        else:
+            self._json(result)
 
     def _api(self, request):
         try:
@@ -44,6 +60,10 @@ class _Handler(SimpleHTTPRequestHandler):
             self._json(graph)
             return
 
+        if request.path != "/api/source":
+            self._tours(request.path, graph)
+            return
+
         query = parse_qs(request.query)
         if "id" not in query:
             self._json({"error": "Missing id parameter."}, HTTPStatus.BAD_REQUEST)
@@ -58,7 +78,8 @@ class _Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         request = urlsplit(self.path)
-        if request.path in {"/api/graph", "/api/source"}:
+        if (request.path in {"/api/graph", "/api/source", TOURS_ENDPOINT}
+                or request.path.startswith(TOURS_ENDPOINT + "/")):
             self._api(request)
         elif request.path == "/" and not (WEB_ROOT / "index.html").is_file():
             self._respond(HTTPStatus.OK, "text/plain; charset=utf-8", b"Codemap viewer is unavailable.\n")

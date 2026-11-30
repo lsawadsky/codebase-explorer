@@ -68,6 +68,48 @@ Rules:
 - Use plain prose. Inline `code` for identifiers is fine. No headings and no bullet lists.
 - Trivial nodes (getters, `__init__.py` re-exports, tiny helpers) get one short sentence.
 
+## Writing guided tours
+
+Start when `codemap todo --repo <repo>` is empty. Choose 2–4 tours that fit the codebase and give
+each one a clear learning goal. An architecture overview can start at the entry points, visit the
+main subsystems, and show how they connect. One or two flow tours can follow a concrete path from
+start to finish, such as what happens when a test runs or how a message travels between components.
+A tour for common changes can show where to start reading for each kind of change.
+
+- Write 5–15 steps per tour. Use the most specific node that makes each point. Set `lines` to the
+  inclusive, file-relative range within the node that shows the relevant code.
+- Give each step a short heading and 1–6 sentences explaining why it matters and how it connects to
+  the previous step. The viewer already shows the node's description, so use the body to explain
+  what this step contributes to the tour.
+- Read the source with `codemap show <node-id> --repo <repo>`. Use `--json` to inspect the
+  `calls` and `imports` edges and verify each transition you claim in a flow tour against the
+  actual code.
+
+Save one JSON object per tour with `codemap tour save`. Adapt the IDs and ranges to the scanned
+repo. The example below shows the first step of a tour.
+
+```sh
+codemap tour save --repo path/to/repo <<'EOF'
+{
+  "slug": "request-flow",
+  "title": "Follow a request",
+  "summary": "For newcomers tracing how an incoming request reaches its handler.",
+  "steps": [
+    {
+      "node": "entry.py::receive",
+      "title": "Read the request",
+      "body": "Start here to see which request fields the entry point passes to the router.",
+      "lines": [12, 16]
+    }
+  ]
+}
+EOF
+```
+
+Check the result with `codemap tour list --repo <repo>`. After code changes, rescan and use
+`codemap tour show <slug> --repo <repo>` to inspect stale or missing steps. Recheck the source,
+update their targets, line ranges and explanations as needed, then save and check the list again.
+
 ## Efficiency
 
 - For stale nodes, revise the old description. `show` lists descriptions for immediate children.

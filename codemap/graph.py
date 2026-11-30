@@ -276,13 +276,17 @@ def load_graph(repo: Path) -> dict:
 
 def save_graph(repo: Path, graph: dict):
     """Replace the graph atomically so readers always see a complete scan."""
-    destination = repo / GRAPH_PATH
+    write_json(repo / GRAPH_PATH, graph)
+
+
+def write_json(destination: Path, data: dict):
+    """Create or replace a JSON file atomically."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent, delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump(graph, stream, indent=2)
+            json.dump(data, stream, indent=2)
             stream.write("\n")
         temporary.replace(destination)
     finally:
@@ -292,7 +296,7 @@ def save_graph(repo: Path, graph: dict):
 
 @contextmanager
 def _graph_writer(repo: Path):
-    """Serialize updates to the graph while allowing concurrent readers."""
+    """Serialize graph writes and tour saves against the same graph snapshot."""
     lock_path = (repo / GRAPH_PATH).with_suffix(".lock")
     with lock_path.open("a+b") as lock:
         if os.name == "nt":

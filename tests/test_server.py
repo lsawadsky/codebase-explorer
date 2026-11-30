@@ -7,8 +7,9 @@ from urllib.parse import urlencode
 import pytest
 
 from codemap.cli import main
-from codemap.graph import load_graph
+from codemap.graph import load_graph, scan
 from codemap import server
+from codemap.tours import TOURS_PATH, save_tour
 
 
 class MemoryConnection:
@@ -111,3 +112,45 @@ def test_viewer_and_http_api(tmp_path, monkeypatch, request_from_repo):
         assert code == 404
         assert "error" in json.loads(body)
     assert get("/api/source")[0] == 400
+
+
+def test_tours_http_api(tmp_path, request_from_repo):
+    get = request_from_repo
+    work = tmp_path / "work.py"
+    work.write_text("def run():\n    return 1\n\ndef finish():\n    return 2\n")
+    scan(tmp_path)
+    code, content_type, body = get("/api/tours")
+    assert code == 200
+    assert content_type.startswith("application/json")
+    assert json.loads(body) == []
+
+    store = {
+        "slug": "work-flow", "title": "Work flow", "summary": "Follow a task.",
+        "steps": [
+            {"node": ".", "title": "Start", "body": "Find the task."},
+            {"node": "work.py::run", "title": "Run", "body": "Run the task.", "lines": [1, 2]},
+            {"node": "work.py::finish", "title": "Finish", "body": "Finish the task."},
+        ],
+    }
+    save_tour(tmp_path, store)
+    work.write_text("def run():\n    return 3\n")
+    scan(tmp_path)
+
+    code, _, body = get("/api/tours")
+    assert code == 200
+    assert json.loads(body) == [
+        {"slug": "work-flow", "title": "Work flow", "summary": "Follow a task.",
+         "steps": 3, "stale": 1, "missing": 1}
+    ]
+    code, _, body = get("/api/tours/work%2Dflow")
+    assert code == 200
+    stored = json.loads((tmp_path / TOURS_PATH / "work-flow.json").read_text())
+    for step, status in zip(stored["steps"], ("ok", "stale", "missing")):
+        step["status"] = status
+    assert json.loads(body) == stored
+
+    for path in ("/api/tours/unknown", "/api/tours/%2e%2e%2fgraph", "/api/tours/"):
+        code, content_type, body = get(path)
+        assert code == 404
+        assert content_type.startswith("application/json")
+        assert "error" in json.loads(body)

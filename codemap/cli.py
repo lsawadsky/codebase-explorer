@@ -9,6 +9,7 @@ import webbrowser
 
 from codemap.graph import describe, describe_batch, find_node, load_graph, read_source, scan, status, todo
 from codemap.server import make_server
+from codemap.tours import list_tours, remove_tour, save_tour, show_tour
 
 
 def _counts(label, values):
@@ -45,6 +46,10 @@ def _scan(args):
     _counts("Edges", (edge["kind"] for edge in graph["edges"]))
     counts = Counter(map(status, graph["nodes"]))
     print(f"Descriptions: missing={counts['missing']}, stale={counts['stale']}")
+    if tours := list_tours(args.repo, graph):
+        stale = sum(tour["stale"] for tour in tours)
+        missing = sum(tour["missing"] for tour in tours)
+        print(f"Tours: {len(tours)} ({stale} stale steps, {missing} missing steps)")
     if largest := _largest_subtrees(graph["nodes"]):
         print("Largest subtrees (descendant nodes):")
         for path, count in largest:
@@ -132,6 +137,66 @@ def _describe(args):
     return int(bool(unknown))
 
 
+def _tour_list(args):
+    tours = list_tours(args.repo, load_graph(args.repo))
+    if args.json:
+        print(json.dumps(tours, indent=2))
+    else:
+        for tour in tours:
+            title = " ".join(tour["title"].splitlines())
+            print(f"{tour['slug']}\t{title}\t{tour['steps']} steps\t"
+                  f"{tour['stale']} stale\t{tour['missing']} missing")
+
+
+def _tour_show(args):
+    tour = show_tour(args.repo, args.slug, load_graph(args.repo), include_description=True)
+    if args.json:
+        print(json.dumps(tour, indent=2))
+        return
+    print(f"{tour['title']} ({tour['slug']})")
+    print(tour["summary"])
+    for number, step in enumerate(tour["steps"], start=1):
+        target = step["node"]
+        if step.get("lines") is not None:
+            start, end = step["lines"]
+            target += f" (lines {start}-{end})"
+        print(f"\n{number}. {step['title']} [{step['status']}]")
+        print(target)
+        print(step["body"])
+        if step["description"] is not None:
+            print(f"Description: {step['description']}")
+
+
+def _tour_save(args):
+    try:
+        tour = json.load(sys.stdin)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Invalid tour JSON on stdin: {error}") from error
+    save_tour(args.repo, tour)
+
+
+def _tour_rm(args):
+    remove_tour(args.repo, args.slug)
+
+
+def _add_tour_commands(commands):
+    tour_parser = commands.add_parser("tour", help="Manage guided tours")
+    subcommands = tour_parser.add_subparsers(dest="tour_command", required=True)
+    tour_list = subcommands.add_parser("list", help="List tours and step counts")
+    tour_show = subcommands.add_parser("show", help="Show a tour and its step statuses")
+    tour_save = subcommands.add_parser("save", help="Save a tour from JSON on stdin")
+    tour_rm = subcommands.add_parser("rm", help="Remove a tour")
+    tour_show.add_argument("slug", metavar="SLUG")
+    tour_rm.add_argument("slug", metavar="SLUG")
+    for command in (tour_list, tour_show):
+        command.add_argument("--json", action="store_true")
+    for command, run in (
+        (tour_list, _tour_list), (tour_show, _tour_show), (tour_save, _tour_save), (tour_rm, _tour_rm),
+    ):
+        command.add_argument("--repo", type=Path, default=Path("."))
+        command.set_defaults(run=run)
+
+
 def _serve(args):
     with make_server(args.repo, args.port) as server:
         host, port = server.server_address
@@ -172,6 +237,8 @@ def main(argv: list[str] | None = None) -> int:
     describe_parser.add_argument("text", nargs="?", metavar="TEXT")
     describe_parser.add_argument("--batch", action="store_true", help="Read descriptions as JSON lines from stdin")
     describe_parser.set_defaults(run=_describe, command="describe")
+
+    _add_tour_commands(commands)
 
     serve_parser = commands.add_parser("serve", help="Serve the local viewer")
     serve_parser.add_argument("--port", type=int, default=8765)
