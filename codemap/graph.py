@@ -1,0 +1,300 @@
+"""Build, persist and read the repository graph."""
+
+from collections import Counter, defaultdict
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from hashlib import sha1
+import json
+import os
+from pathlib import Path, PurePosixPath
+import posixpath
+from tempfile import NamedTemporaryFile
+
+from codemap.extract import CALLABLE_KINDS, Import, extract
+from codemap.walk import walk_files
+
+
+GRAPH_PATH = Path(".codemap/graph.json")
+TYPE_KINDS = {"class", "struct"}
+
+
+def _source_lines(source: bytes) -> list[bytes]:
+    """Split at the same line boundaries as tree-sitter, preserving the bytes."""
+    lines = source.split(b"\n")
+    return [line + b"\n" for line in lines[:-1]] + ([lines[-1]] if lines[-1] else [])
+
+
+def _node(node_id, kind, name, path, parent, digest, language=None, span=None, signature=None):
+    return {
+        "id": node_id, "kind": kind, "name": name, "path": path, "language": language,
+        "span": list(span) if span else None, "parent": parent, "hash": digest,
+        "description": None, "described_hash": None, "signature": signature,
+    }
+
+
+def _edge(source, target, kind):
+    return {"source": source, "target": target, "kind": kind}
+
+
+def _unique_names(nodes, kinds):
+    by_name = defaultdict(list)
+    for node in nodes:
+        if node["kind"] in kinds:
+            by_name[node["name"]].append(node["id"])
+    return {name: ids[0] for name, ids in by_name.items() if len(ids) == 1}
+
+
+def _python_targets(ref: Import, path: str, files: set[str], root_name: str):
+    module = ref.module.lstrip(".")
+    levels = len(ref.module) - len(module)
+    parts = tuple(module.split(".")) if module else ()
+    if levels:
+        package = PurePosixPath(path).parent.parts
+        ascent = levels - 1
+        if ascent > len(package):
+            return
+        candidates = [package[:len(package) - ascent] + parts]
+    else:
+        candidates = [parts, ("src", *parts)]
+        if parts[:1] == (root_name,) and "__init__.py" in files:
+            candidates.append(parts[1:])
+
+    def find(module_parts):
+        for candidate in module_parts:
+            base = PurePosixPath(*candidate)
+            init_file = (base / "__init__.py").as_posix()
+            if init_file in files:
+                return init_file
+            module_file = f"{base.as_posix()}.py"
+            if candidate and module_file in files:
+                return module_file
+        return None
+
+    base_target = find(candidates)
+    if not ref.names and base_target:
+        yield base_target
+    for name in ref.names:
+        target = find([(*candidate, *name.split(".")) for candidate in candidates]) or base_target
+        if target:
+            yield target
+
+
+def _include_target(ref: Import, path: str, files: set[str]) -> str | None:
+    if not posixpath.isabs(ref.module):
+        for base in (posixpath.dirname(path), ""):
+            target = posixpath.normpath(posixpath.join(base, ref.module))
+            if target in files:
+                return target
+    return None
+
+
+def build_graph(repo: Path, previous: dict | None = None) -> dict:
+    """Build a fresh graph, carrying descriptions forward by node ID."""
+    repo = repo.resolve()
+    nodes = {".": _node(".", "dir", repo.name, ".", None, None)}
+    children = defaultdict(list)
+    imports = {}
+    symbols = {}
+    cpp_types = set()
+    pending_methods = {}
+
+    def add(node):
+        nodes[node["id"]] = node
+        children[node["parent"]].append(node["id"])
+
+    for relative in walk_files(repo):
+        path = relative.as_posix()
+        for directory in reversed(relative.parents):
+            directory_id = directory.as_posix()
+            if directory_id not in nodes:
+                add(_node(directory_id, "dir", directory.name, directory_id, directory.parent.as_posix(), None))
+
+        source = (repo / relative).read_bytes()
+        lines = _source_lines(source)
+        result = extract(relative, source)
+        add(_node(path, "file", relative.name, path, relative.parent.as_posix(),
+                  sha1(source).hexdigest(), result.language, (1, max(1, len(lines)))))
+        imports[path] = result.imports
+
+        occurrences = Counter()
+        symbol_ids = {}
+        scopes = {}
+        for symbol in result.symbols:
+            qualified = ".".join(symbol.qualified)
+            occurrences[qualified] += 1
+            occurrence = occurrences[qualified]
+            suffix = f"#{occurrence}" if occurrence > 1 else ""
+            symbol_ids[symbol] = f"{path}::{qualified}{suffix}"
+            if symbol.kind in TYPE_KINDS | {"namespace"}:
+                scopes.setdefault(symbol.qualified, symbol)
+            if result.language == "cpp" and symbol.kind in TYPE_KINDS:
+                cpp_types.add(symbol.qualified)
+
+        for symbol in result.symbols:
+            symbol_id = symbol_ids[symbol]
+            scope = symbol.qualified[:-1]
+            parent = symbol.parent
+            if parent is None or parent.qualified != scope:
+                parent = scopes.get(scope, parent)
+            kind = symbol.kind
+            if kind == "function" and parent and parent.kind in TYPE_KINDS:
+                kind = "method"
+            if result.language == "cpp" and kind == "function" and scope and (
+                parent is None or parent.qualified != scope
+            ):
+                pending_methods[symbol_id] = scope
+            start, end = symbol.span
+            digest = sha1(b"".join(lines[start - 1:end])).hexdigest()
+            add(_node(symbol_id, kind, symbol.name, path, symbol_ids.get(parent, path),
+                      digest, result.language, symbol.span, symbol.signature))
+            symbols[symbol_id] = symbol
+
+    for symbol_id, scope in pending_methods.items():
+        if scope in cpp_types:
+            nodes[symbol_id]["kind"] = "method"
+
+    edges = []
+    old_nodes = {node["id"]: node for node in previous["nodes"]} if previous else {}
+    for node_id, node in nodes.items():
+        if node["kind"] == "dir":
+            ids = "\n".join(sorted(children[node_id]))
+            node["hash"] = sha1(ids.encode("utf-8", errors="surrogateescape")).hexdigest()
+        if node_id in old_nodes:
+            for field in ("description", "described_hash"):
+                node[field] = old_nodes[node_id][field]
+        if node["parent"] is not None:
+            edges.append(_edge(node["parent"], node_id, "contains"))
+
+    files = set(imports)
+    classes = _unique_names(nodes.values(), TYPE_KINDS)
+    callables = _unique_names(nodes.values(), CALLABLE_KINDS)
+    links = set()
+    for path, references in imports.items():
+        for ref in references:
+            if nodes[path]["language"] == "python":
+                links.update((path, target, "imports") for target in _python_targets(ref, path, files, repo.name))
+            elif target := _include_target(ref, path, files):
+                links.add((path, target, "imports"))
+    for symbol_id, symbol in symbols.items():
+        if symbol.kind in TYPE_KINDS:
+            links.update((symbol_id, classes[name], "inherits") for name in symbol.bases if name in classes)
+        links.update((symbol_id, callables[name], "calls") for name in symbol.calls
+                     if name in callables and callables[name] != symbol_id)
+    edges.extend(_edge(*link) for link in sorted(links))
+
+    return {
+        "version": 1, "root_name": repo.name, "scanned_at": datetime.now(timezone.utc).isoformat(),
+        "nodes": list(nodes.values()), "edges": edges,
+    }
+
+
+def load_graph(repo: Path) -> dict:
+    return json.loads((repo / GRAPH_PATH).read_text(encoding="utf-8"))
+
+
+def save_graph(repo: Path, graph: dict):
+    """Replace the graph atomically so readers always see a complete scan."""
+    destination = repo / GRAPH_PATH
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(graph, stream, indent=2)
+            stream.write("\n")
+        temporary.replace(destination)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+@contextmanager
+def _graph_writer(repo: Path):
+    """Serialize updates to the graph while allowing concurrent readers."""
+    lock_path = (repo / GRAPH_PATH).with_suffix(".lock")
+    with lock_path.open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def scan(repo: Path) -> dict:
+    (repo / GRAPH_PATH).parent.mkdir(exist_ok=True)
+    with _graph_writer(repo):
+        try:
+            previous = load_graph(repo)
+        except FileNotFoundError:
+            previous = None
+        graph = build_graph(repo, previous)
+        save_graph(repo, graph)
+    return graph
+
+
+def describe(repo: Path, node_id: str, text: str):
+    with _graph_writer(repo):
+        graph = load_graph(repo)
+        node = find_node(graph, node_id)
+        node["description"] = text
+        node["described_hash"] = node["hash"]
+        save_graph(repo, graph)
+
+
+def status(node: dict) -> str:
+    if node["description"] is None:
+        return "missing"
+    return "ok" if node["hash"] == node["described_hash"] else "stale"
+
+
+def todo(graph: dict) -> list[dict]:
+    """Order symbols, files, and directories bottom-up within each group."""
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    depths = {None: -1}
+
+    def order(node):
+        path = []
+        current = node["id"]
+        while current not in depths:
+            path.append(current)
+            current = nodes[current]["parent"]
+        depth = depths[current]
+        for node_id in reversed(path):
+            depth += 1
+            depths[node_id] = depth
+        group = {"file": 1, "dir": 2}.get(node["kind"], 0)
+        return group, -depths[node["id"]], node["id"]
+
+    pending = (node for node in nodes.values() if status(node) != "ok")
+    return [{"id": node["id"], "kind": node["kind"], "status": status(node)}
+            for node in sorted(pending, key=order)]
+
+
+def find_node(graph: dict, node_id: str) -> dict:
+    for node in graph["nodes"]:
+        if node["id"] == node_id:
+            return node
+    raise ValueError(f"Unknown node: {node_id}")
+
+
+def read_source(repo: Path, node: dict, limit: int | None = None) -> dict:
+    """Read the current text within a node's stored one-based line span."""
+    if node["span"] is None:
+        raise ValueError(f"No source for directory: {node['id']}")
+    repo = repo.resolve()
+    path = (repo / node["path"]).resolve()
+    if not path.is_relative_to(repo):
+        raise ValueError(f"Source path is outside the repository: {node['path']}")
+    start, end = node["span"]
+    if limit is not None:
+        end = min(end, start + limit - 1)
+    lines = _source_lines(path.read_bytes())
+    return {
+        "id": node["id"], "path": node["path"], "start": start, "end": end,
+        "language": node["language"], "text": b"".join(lines[start - 1:end]).decode("utf-8", errors="replace"),
+    }

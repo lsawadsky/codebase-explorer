@@ -1,0 +1,113 @@
+from http.client import HTTPConnection, HTTPResponse
+from io import BytesIO
+import json
+from threading import Thread
+from urllib.parse import urlencode
+
+import pytest
+
+from codemap.cli import main
+from codemap.graph import load_graph
+from codemap import server
+
+
+class MemoryConnection:
+    """The socket interface used by the HTTP handler and response parser."""
+
+    def __init__(self, incoming=b""):
+        self.incoming = incoming
+        self.sent = bytearray()
+
+    def makefile(self, mode, buffering=None):
+        return BytesIO(self.incoming)
+
+    def sendall(self, data):
+        self.sent.extend(data)
+
+
+@pytest.fixture(params=["tcp", "memory"])
+def request_from_repo(request, tmp_path):
+    if request.param == "tcp":
+        try:
+            httpd = server.make_server(tmp_path, 0)
+        except PermissionError:
+            pytest.skip("TCP listeners are disabled in this sandbox")
+        with httpd:
+            worker = Thread(target=httpd.serve_forever)
+            worker.start()
+            try:
+                def get(path):
+                    conn = HTTPConnection(*httpd.server_address, timeout=2)
+                    try:
+                        conn.request("GET", path)
+                        with conn.getresponse() as response:
+                            return response.status, response.getheader("Content-Type"), response.read()
+                    finally:
+                        conn.close()
+
+                assert httpd.server_address[0] == "127.0.0.1"
+                yield get
+            finally:
+                httpd.shutdown()
+                worker.join()
+    else:
+        def get(path):
+            connection = MemoryConnection(f"GET {path} HTTP/1.0\r\n\r\n".encode("ascii"))
+            server._Handler(connection, ("127.0.0.1", 0), None, repo=tmp_path)
+            with HTTPResponse(MemoryConnection(connection.sent)) as response:
+                response.begin()
+                return response.status, response.getheader("Content-Type"), response.read()
+
+        yield get
+
+
+def test_viewer_and_http_api(tmp_path, monkeypatch, request_from_repo):
+    web_root = tmp_path / "viewer"
+    monkeypatch.setattr(server, "WEB_ROOT", web_root)
+    get = request_from_repo
+
+    code, content_type, body = get("/")
+    assert code == 200
+    assert content_type.startswith("text/plain")
+    assert b"Codemap viewer" in body
+    code, content_type, body = get("/api/graph")
+    assert code == 404
+    assert "error" in json.loads(body)
+
+    web_root.mkdir()
+    (web_root / "index.html").write_text("<h1>Test viewer</h1>", encoding="utf-8")
+    (web_root / "test.css").write_text("body { color: black; }", encoding="utf-8")
+    assert get("/")[2] == b"<h1>Test viewer</h1>"
+    assert get("/test.css")[2] == b"body { color: black; }"
+    assert get("/not-found.css")[0] == 404
+
+    code_file = tmp_path / "with space.py"
+    code_file.write_text("def work():\n    return 1\n\ndef work():\n    return 2\n", encoding="utf-8")
+    repo = ["--repo", str(tmp_path)]
+    assert main(["scan", str(tmp_path)]) == 0
+    assert main(["describe", ".", "Root.", *repo]) == 0
+    assert main(["describe", "with space.py::work#2", "Second definition.", *repo]) == 0
+    code_file.write_text(code_file.read_text().replace("return 2", "return 3"), encoding="utf-8")
+    assert main(["scan", str(tmp_path)]) == 0
+
+    code, content_type, body = get("/api/graph")
+    assert code == 200
+    assert content_type.startswith("application/json")
+    graph = json.loads(body)
+    statuses = {node["id"]: node.pop("status") for node in graph["nodes"]}
+    assert statuses["."] == "ok"
+    assert statuses["with space.py::work"] == "missing"
+    assert statuses["with space.py::work#2"] == "stale"
+    assert graph == load_graph(tmp_path)
+
+    code, _, body = get("/api/source?" + urlencode({"id": "with space.py::work#2"}))
+    assert code == 200
+    assert json.loads(body) == {
+        "id": "with space.py::work#2", "path": "with space.py", "start": 4, "end": 5,
+        "language": "python", "text": "def work():\n    return 3\n",
+    }
+    for url in ("/api/source?id=.", "/api/source?id=unknown"):
+        code, _, body = get(url)
+        assert code == 404
+        assert "error" in json.loads(body)
+    assert get("/api/source")[0] == 400
