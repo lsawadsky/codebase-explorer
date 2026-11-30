@@ -151,7 +151,7 @@ def _tour_list(args):
     else:
         for tour in tours:
             title = " ".join(tour["title"].splitlines())
-            print(f"{tour['slug']}\t{title}\t{tour['steps']} steps\t"
+            print(f"{tour['slug']}\t{title}\t{tour['kind']}\t{tour['steps']} steps\t"
                   f"{tour['stale']} stale\t{tour['missing']} missing")
 
 
@@ -175,12 +175,42 @@ def _tour_show(args):
             print(f"Description: {step['description']}")
 
 
+def _coverage_pct(coverage):
+    total = coverage["total"]
+    return 100 * coverage["covered"] / total if total else 100
+
+
+def _coverage_line(coverage):
+    return f"{coverage['covered']}/{coverage['total']} ({_coverage_pct(coverage):.1f}%)"
+
+
+def _tour_coverage(args):
+    graph = load_graph(args.repo, data=args.data)
+    tour = show_tour(args.repo, args.slug, graph, data=args.data)
+    if tour["kind"] != "architecture":
+        raise ValueError(f"Coverage is only available for architecture tours: {args.slug}")
+    coverage = tour["coverage"]
+    if args.json:
+        print(json.dumps(coverage, indent=2))
+    else:
+        print(_coverage_line(coverage))
+        for node_id in coverage["uncovered"]:
+            print(node_id)
+
+
 def _tour_save(args):
     try:
         tour = json.load(sys.stdin)
     except json.JSONDecodeError as error:
         raise ValueError(f"Invalid tour JSON on stdin: {error}") from error
-    save_tour(args.repo, tour, data=args.data)
+    coverage, other_architectures = save_tour(args.repo, tour, data=args.data)
+    if coverage is not None:
+        print(f"Coverage: {_coverage_line(coverage)}")
+        if _coverage_pct(coverage) < 90:
+            print("Warning: architecture tour coverage is below 90%.", file=sys.stderr)
+    if other_architectures:
+        slugs = ", ".join([*other_architectures, tour["slug"]])
+        print(f"Warning: multiple architecture tours ({slugs}).", file=sys.stderr)
 
 
 def _tour_rm(args):
@@ -193,13 +223,15 @@ def _add_tour_commands(commands):
     tour_list = subcommands.add_parser("list", help="List tours and step counts")
     tour_show = subcommands.add_parser("show", help="Show a tour and its step statuses")
     tour_save = subcommands.add_parser("save", help="Save a tour from JSON on stdin")
+    tour_coverage = subcommands.add_parser("coverage", help="Show architecture tour coverage")
     tour_rm = subcommands.add_parser("rm", help="Remove a tour")
-    tour_show.add_argument("slug", metavar="SLUG")
-    tour_rm.add_argument("slug", metavar="SLUG")
-    for command in (tour_list, tour_show):
+    for command in (tour_show, tour_coverage, tour_rm):
+        command.add_argument("slug", metavar="SLUG")
+    for command in (tour_list, tour_show, tour_coverage):
         command.add_argument("--json", action="store_true")
     for command, run in (
-        (tour_list, _tour_list), (tour_show, _tour_show), (tour_save, _tour_save), (tour_rm, _tour_rm),
+        (tour_list, _tour_list), (tour_show, _tour_show), (tour_save, _tour_save),
+        (tour_coverage, _tour_coverage), (tour_rm, _tour_rm),
     ):
         command.add_argument("--repo", type=Path, default=Path("."))
         command.set_defaults(run=run)

@@ -3,7 +3,8 @@
 from collections import Counter
 from datetime import datetime, timezone
 import json
-from pathlib import Path
+from itertools import groupby
+from pathlib import Path, PurePosixPath
 import re
 
 from codemap.graph import load_graph, write_json
@@ -12,6 +13,16 @@ from codemap.store import record_repo, store_dir, store_writer
 
 TOURS_PATH = Path("tours")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
+TOUR_KINDS = ("architecture", "flow", "guide")
+DOC_CONFIG_SUFFIXES = {
+    ".adoc", ".cfg", ".conf", ".ini", ".json", ".md", ".properties", ".repl",
+    ".resc", ".rst", ".toml", ".txt", ".xml", ".yaml", ".yml",
+}
+DOC_CONFIG_NAMES = {
+    ".codemapignore", ".codemapshallow", ".dockerignore", ".editorconfig", ".env",
+    ".gitattributes", ".gitignore", "authors", "changelog", "cmakelists.txt",
+    "copying", "dockerfile", "license", "makefile", "notice", "readme",
+}
 
 
 def _valid_slug(slug: object) -> bool:
@@ -26,15 +37,49 @@ def _tour_path(store: Path, slug: str) -> Path:
 
 def _load_tour(path: Path) -> dict:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        tour = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as error:
         raise FileNotFoundError(f"Unknown tour: {path.stem}") from error
+    tour.setdefault("kind", "guide")
+    return tour
 
 
 def _step_status(step: dict, node: dict | None) -> str:
     if node is None:
         return "missing"
     return "ok" if node["hash"] == step["hash"] else "stale"
+
+
+def _is_doc_or_config(node: dict) -> bool:
+    """Recognize documentation and configuration from the graph's filename."""
+    path = PurePosixPath(node["path"].lower())
+    return path.name in DOC_CONFIG_NAMES or path.suffix in DOC_CONFIG_SUFFIXES
+
+
+def _coverage(steps: list[dict], nodes: dict) -> dict:
+    targets = {step["node"] for step in steps} & nodes.keys()
+    dirs = {node["id"] for node in nodes.values() if node["kind"] == "dir" and not node["shallow"]}
+    files_with_symbols = {node["path"] for node in nodes.values() if node["kind"] not in ("dir", "file")}
+    files = {
+        node["id"] for node in nodes.values()
+        if node["kind"] == "file" and not node["shallow"]
+        and (node["id"] in files_with_symbols or (node["parent"] in targets and _is_doc_or_config(node)))
+    }
+    visited_files = {nodes[target]["path"] for target in targets if nodes[target]["kind"] != "dir"}
+    uncovered = sorted(dirs - targets) + sorted(files - visited_files)
+    total = len(dirs) + len(files)
+    return {"covered": total - len(uncovered), "total": total, "uncovered": uncovered}
+
+
+def _chapters(steps: list[dict]) -> list[dict]:
+    chapters = []
+    start = 1
+    for title, group in groupby(steps, key=lambda step: step.get("chapter")):
+        count = sum(1 for _ in group)
+        if title is not None:
+            chapters.append({"title": title, "start": start, "count": count})
+        start += count
+    return chapters
 
 
 def list_tours(repo: Path, graph: dict, *, data: Path | None = None) -> list[dict]:
@@ -55,7 +100,8 @@ def list_tours(repo: Path, graph: dict, *, data: Path | None = None) -> list[dic
         counts = Counter(_step_status(step, nodes.get(step["node"])) for step in steps)
         summaries.append({
             "slug": tour["slug"], "title": tour["title"], "summary": tour["summary"],
-            "steps": len(steps), "stale": counts["stale"], "missing": counts["missing"],
+            "kind": tour["kind"], "steps": len(steps),
+            "stale": counts["stale"], "missing": counts["missing"],
         })
     return summaries
 
@@ -70,6 +116,9 @@ def show_tour(repo: Path, slug: str, graph: dict, *, include_description: bool =
         step["status"] = _step_status(step, node)
         if include_description:
             step["description"] = None if node is None else node["description"]
+    tour["chapters"] = _chapters(tour["steps"])
+    if tour["kind"] == "architecture":
+        tour["coverage"] = _coverage(tour["steps"], nodes)
     return tour
 
 
@@ -83,6 +132,9 @@ def _validate(tour: object, nodes: dict) -> None:
     for field in ("title", "summary"):
         if not isinstance(tour.get(field), str) or not tour[field].strip():
             problems.append(f"{field} must be a non-empty string")
+    kind = tour.get("kind", "guide")
+    if kind not in TOUR_KINDS:
+        problems.append("kind must be architecture, flow, or guide")
     steps = tour.get("steps")
     if not isinstance(steps, list) or not steps:
         problems.append("steps must be a non-empty array")
@@ -96,6 +148,10 @@ def _validate(tour: object, nodes: dict) -> None:
         for field in ("title", "body"):
             if not isinstance(step.get(field), str) or not step[field].strip():
                 problems.append(f"{label}: {field} must be a non-empty string")
+        if kind == "architecture" or "chapter" in step:
+            chapter = step.get("chapter")
+            if not isinstance(chapter, str) or not chapter.strip():
+                problems.append(f"{label}: chapter must be a non-empty string")
         node_id = step.get("node")
         node = None
         if not isinstance(node_id, str):
@@ -120,8 +176,8 @@ def _validate(tour: object, nodes: dict) -> None:
         raise ValueError("\n".join(problems))
 
 
-def save_tour(repo: Path, tour: object, *, data: Path | None = None) -> None:
-    """Validate against the scanned graph and atomically save a stamped tour."""
+def save_tour(repo: Path, tour: object, *, data: Path | None = None) -> tuple[dict | None, list[str]]:
+    """Atomically save a validated tour and return coverage and other architecture slugs."""
     store = store_dir(repo, data=data)
     with store_writer(store):
         graph = load_graph(repo, data=store)
@@ -137,14 +193,27 @@ def save_tour(repo: Path, tour: object, *, data: Path | None = None) -> None:
             created_at = now
         steps = []
         for step in tour["steps"]:
-            saved = {field: step[field] for field in ("node", "title", "body", "lines") if field in step}
+            saved = {
+                field: step[field] for field in ("node", "title", "body", "lines", "chapter")
+                if field in step
+            }
             saved["hash"] = nodes[step["node"]]["hash"]
             steps.append(saved)
+        kind = tour.get("kind", "guide")
+        coverage = None
+        other_architectures = []
+        if kind == "architecture":
+            coverage = _coverage(steps, nodes)
+            other_architectures = [
+                other["slug"] for other in list_tours(repo, graph, data=store)
+                if other["kind"] == "architecture" and other["slug"] != tour["slug"]
+            ]
         record_repo(repo, store)
         write_json(path, {
             "slug": tour["slug"], "title": tour["title"], "summary": tour["summary"],
-            "created_at": created_at, "updated_at": now, "steps": steps,
+            "kind": kind, "created_at": created_at, "updated_at": now, "steps": steps,
         })
+        return coverage, other_architectures
 
 
 def remove_tour(repo: Path, slug: str, *, data: Path | None = None) -> None:

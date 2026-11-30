@@ -142,13 +142,21 @@ def test_tours_http_api(tmp_path, request_from_repo):
         ],
     }
     save_tour(tmp_path, store)
+    architecture = {**store, "slug": "architecture", "kind": "architecture"}
+    architecture["steps"] = [
+        {**step, "chapter": chapter}
+        for step, chapter in zip(store["steps"], ("Overview", "Runtime", "Runtime"))
+    ]
+    save_tour(tmp_path, architecture)
     work.write_text("def run():\n    return 3\n")
     scan(tmp_path)
 
     code, _, body = get("/api/tours")
     assert code == 200
     assert json.loads(body) == [
-        {"slug": "work-flow", "title": "Work flow", "summary": "Follow a task.",
+        {"slug": "architecture", "title": "Work flow", "summary": "Follow a task.",
+         "kind": "architecture", "steps": 3, "stale": 1, "missing": 1},
+        {"slug": "work-flow", "title": "Work flow", "summary": "Follow a task.", "kind": "guide",
          "steps": 3, "stale": 1, "missing": 1}
     ]
     code, _, body = get("/api/tours/work%2Dflow")
@@ -156,7 +164,18 @@ def test_tours_http_api(tmp_path, request_from_repo):
     stored = json.loads((store_dir(tmp_path) / TOURS_PATH / "work-flow.json").read_text())
     for step, status in zip(stored["steps"], ("ok", "stale", "missing")):
         step["status"] = status
-    assert json.loads(body) == stored
+    assert json.loads(body) == {**stored, "chapters": []}
+
+    code, _, body = get("/api/tours/architecture")
+    assert code == 200
+    detail = json.loads(body)
+    assert detail["kind"] == "architecture"
+    assert detail["chapters"] == [
+        {"title": "Overview", "start": 1, "count": 1},
+        {"title": "Runtime", "start": 2, "count": 2},
+    ]
+    assert detail["coverage"] == {"covered": 2, "total": 2, "uncovered": []}
+    assert [step["status"] for step in detail["steps"]] == ["ok", "stale", "missing"]
 
     for path in ("/api/tours/unknown", "/api/tours/%2e%2e%2fgraph", "/api/tours/"):
         code, content_type, body = get(path)

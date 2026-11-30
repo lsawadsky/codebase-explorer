@@ -101,21 +101,42 @@ Rules:
 
 ## Writing guided tours
 
-Start when `codemap todo --repo <repo>` is empty. Choose 2–4 tours that fit the codebase and give
-each one a clear learning goal. Tour steps follow the same audience rules as descriptions: explain
-every outside concept the first time the tour relies on it, in plain words. An architecture overview can start at the entry points, visit the
-main subsystems, and show how they connect. One or two flow tours can follow a concrete path from
-start to finish, such as what happens when a test runs or how a message travels between components.
-A tour for common changes can show where to start reading for each kind of change.
+Start when `codemap todo --repo <repo>` is empty. Write the architecture tour first, then choose
+additional tours with a clear learning goal. A `flow` tour follows a concrete path from start to
+finish, such as a test run or a message moving between components. A `guide` can show where to
+start reading for a common change. Follow the same audience rules as descriptions. Explain outside
+concepts in plain words the first time the tour uses them.
 
-- Write 5–15 steps per tour. Use the most specific node that makes each point. Set `lines` to the
+- Write 5–15 steps per flow or guide. Use the most specific node that makes each point. Set `lines` to the
   inclusive, file-relative range within the node that shows the relevant code.
 - Give each step a short heading and 1–6 sentences explaining why it matters and how it connects to
   the previous step. The viewer already shows the node's description, so use the body to explain
   what this step contributes to the tour.
 - Read the source with `codemap show <node-id> --repo <repo>`. Use `--json` to inspect the
-  `calls` and `imports` edges and verify each transition you claim in a flow tour against the
+  `calls` and `imports` edges and verify each transition you claim against the
   actual code.
+
+### The architecture tour
+
+Give every mapped codebase exactly one tour with `kind: "architecture"`. It is the main way a
+newcomer builds a picture of the whole system. Write it first. Give every step a `chapter` title
+and keep each chapter's steps together.
+
+1. Start with **The big picture**. Visit the root, say what the system does, and explain each of
+   its main technologies in plain words.
+2. Give each major subsystem a chapter. Teach them in the order a newcomer needs them, usually
+   from the entry point inward along real imports and calls. Visit the subsystem's directory,
+   then its key files and classes or functions. End the chapter by citing the real call or
+   import that hands work to the next subsystem.
+3. End with **Putting it together**. Retrace one end-to-end flow across the subsystems in a few
+   steps so the reader can put the pieces in order.
+
+Scale the tour to the codebase, roughly 15–60 steps. Visit every directory. Name minor files in
+the directory step to explain where they fit, and visit files or their symbols to count them
+toward coverage. Aim for full coverage. Run `codemap tour coverage <slug> --repo <repo>` and use
+the uncovered IDs to bring coverage to at least 90%. Use step bodies to connect the nodes by
+explaining where inputs come from and what receives the outputs. Leave each node's standalone
+explanation in its description.
 
 Save one JSON object per tour with `codemap tour save`. Adapt the IDs and ranges to the scanned
 repo. The example below shows the first step of a tour.
@@ -124,6 +145,7 @@ repo. The example below shows the first step of a tour.
 codemap tour save --repo path/to/repo <<'EOF'
 {
   "slug": "request-flow",
+  "kind": "flow",
   "title": "Follow a request",
   "summary": "For newcomers tracing how an incoming request reaches its handler.",
   "steps": [
