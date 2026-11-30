@@ -62,11 +62,12 @@ def _scan(args):
 
 
 def _todo(args):
-    pending = todo(load_graph(args.repo, data=args.data), by_file=args.by_file)[:args.limit]
+    graph = load_graph(args.repo, data=args.data)
+    rows = todo(graph, by_file=args.by_file, include_ok=args.all)[:args.limit]
     if args.json:
-        print(json.dumps(pending, indent=2))
+        print(json.dumps(rows, indent=2))
     else:
-        for node in pending:
+        for node in rows:
             print(f"{node['id']}\t{node['kind']}\t{node['status']}")
 
 
@@ -256,6 +257,7 @@ def main(argv: list[str] | None = None) -> int:
     scan_parser.set_defaults(run=_scan)
 
     todo_parser = commands.add_parser("todo", help="List nodes needing descriptions")
+    todo_parser.add_argument("--all", action="store_true", help="Include nodes with current descriptions")
     todo_parser.add_argument("--limit", type=int)
     todo_parser.add_argument("--json", action="store_true")
     order = todo_parser.add_mutually_exclusive_group()

@@ -89,6 +89,34 @@ def test_todo_orders_file_groups_and_preserves_depth_mode(tmp_path, capsys):
         ]
 
 
+def test_todo_all_includes_current_descriptions_in_order(tmp_path, capsys):
+    (tmp_path / ".codemapshallow").write_text("/vendor/\n")
+    (tmp_path / "vendor").mkdir()
+    (tmp_path / "vendor" / "sdk.py").write_text("def sdk(): pass\n")
+    source = tmp_path / "main.py"
+    source.write_text("def run(): pass\n")
+    graph.scan(tmp_path)
+    graph.describe(tmp_path, "main.py::run", "Runs the program.")
+    graph.describe(tmp_path, "vendor", "Third-party SDK.")
+    graph.describe(tmp_path, "vendor/sdk.py", "SDK source.")
+    source.write_text("def run(): return 1\n")
+    graph.scan(tmp_path)
+    command = ["todo", "--repo", str(tmp_path)]
+
+    assert main([*command, "--all"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        ".codemapshallow\tfile\tmissing", "main.py::run\tfunction\tstale", "main.py\tfile\tmissing",
+        "vendor\tdir\tok", ".\tdir\tmissing",
+    ]
+    assert main([*command, "--all", "--by-depth", "--limit", "4", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == [
+        {"id": "main.py::run", "kind": "function", "status": "stale"},
+        {"id": ".codemapshallow", "kind": "file", "status": "missing"},
+        {"id": "main.py", "kind": "file", "status": "missing"},
+        {"id": "vendor", "kind": "dir", "status": "ok"},
+    ]
+
+
 def test_show_pages_files_and_uses_file_relative_symbol_lines(tmp_path, capsys):
     lines = [f"# line {number}\n" for number in range(1, 403)]
     lines.extend(["def work():\n", "    return 42\n", "# after work\n"])

@@ -144,6 +144,7 @@ update their targets, line ranges and explanations as needed, then save and chec
 
 ## Efficiency
 
+- To rewrite everything to a new standard, use `todo --all`.
 - For stale nodes, revise the old description. `show` lists descriptions for immediate children.
   Look up nested symbol descriptions by ID in the store's `graph.json` if needed.
   Find the store with `codemap where --repo <repo>`.

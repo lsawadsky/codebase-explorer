@@ -352,8 +352,8 @@ def description_work_status(node: dict, nodes: dict[str, dict]) -> str:
     return status(node)
 
 
-def todo(graph: dict, *, by_file: bool = True) -> list[dict]:
-    """Order pending work bottom-up, grouping each file's nodes by default."""
+def todo(graph: dict, *, by_file: bool = True, include_ok: bool = False) -> list[dict]:
+    """Order eligible nodes bottom-up, grouping each file's nodes by default."""
     nodes = {node["id"]: node for node in graph["nodes"]}
     depths = {None: -1}
 
@@ -380,13 +380,13 @@ def todo(graph: dict, *, by_file: bool = True) -> list[dict]:
         group = {"file": 1, "dir": 2}.get(node["kind"], 0)
         return group, -depth, node_id
 
-    pending = []
+    eligible = []
     for node in nodes.values():
         state = description_work_status(node, nodes)
-        if state in {"missing", "stale"}:
-            pending.append((node, state))
+        if state != "optional" and (include_ok or state != "ok"):
+            eligible.append((node, state))
     return [{"id": node["id"], "kind": node["kind"], "status": state}
-            for node, state in sorted(pending, key=lambda item: order(item[0]))]
+            for node, state in sorted(eligible, key=lambda item: order(item[0]))]
 
 
 def find_node(graph: dict, node_id: str) -> dict:
