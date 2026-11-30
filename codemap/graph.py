@@ -352,6 +352,15 @@ def status(node: dict) -> str:
     return "ok" if node["hash"] == node["described_hash"] else "stale"
 
 
+def description_work_status(node: dict, nodes: dict[str, dict]) -> str:
+    """Classify a node for the CLI description workload."""
+    if node.get("shallow"):
+        parent = nodes.get(node["parent"])
+        if node["kind"] != "dir" or (parent and parent.get("shallow")):
+            return "optional"
+    return status(node)
+
+
 def todo(graph: dict, *, by_file: bool = True) -> list[dict]:
     """Order pending work bottom-up, grouping each file's nodes by default."""
     nodes = {node["id"]: node for node in graph["nodes"]}
@@ -380,16 +389,13 @@ def todo(graph: dict, *, by_file: bool = True) -> list[dict]:
         group = {"file": 1, "dir": 2}.get(node["kind"], 0)
         return group, -depth, node_id
 
-    def needs_description(node):
-        if node.get("shallow"):
-            parent = nodes.get(node["parent"])
-            if node["kind"] != "dir" or (parent and parent.get("shallow")):
-                return False
-        return status(node) != "ok"
-
-    pending = filter(needs_description, nodes.values())
-    return [{"id": node["id"], "kind": node["kind"], "status": status(node)}
-            for node in sorted(pending, key=order)]
+    pending = []
+    for node in nodes.values():
+        state = description_work_status(node, nodes)
+        if state in {"missing", "stale"}:
+            pending.append((node, state))
+    return [{"id": node["id"], "kind": node["kind"], "status": state}
+            for node, state in sorted(pending, key=lambda item: order(item[0]))]
 
 
 def find_node(graph: dict, node_id: str) -> dict:

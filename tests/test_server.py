@@ -84,10 +84,16 @@ def test_viewer_and_http_api(tmp_path, monkeypatch, request_from_repo):
 
     code_file = tmp_path / "with space.py"
     code_file.write_text("def work():\n    return 1\n\ndef work():\n    return 2\n", encoding="utf-8")
+    (tmp_path / ".codemapshallow").write_text("/generated*.py\n")
+    (tmp_path / "generated_missing.py").write_text("pass\n")
+    generated = tmp_path / "generated_stale.py"
+    generated.write_text("version = 1\n")
     repo = ["--repo", str(tmp_path)]
     assert main(["scan", str(tmp_path)]) == 0
     assert main(["describe", ".", "Root.", *repo]) == 0
     assert main(["describe", "with space.py::work#2", "Second definition.", *repo]) == 0
+    assert main(["describe", "generated_stale.py", "Generated version.", *repo]) == 0
+    generated.write_text("version = 2\n")
     code_file.write_text(code_file.read_text().replace("return 2", "return 3"), encoding="utf-8")
     assert main(["scan", str(tmp_path)]) == 0
 
@@ -99,6 +105,8 @@ def test_viewer_and_http_api(tmp_path, monkeypatch, request_from_repo):
     assert statuses["."] == "ok"
     assert statuses["with space.py::work"] == "missing"
     assert statuses["with space.py::work#2"] == "stale"
+    assert statuses["generated_missing.py"] == "missing"
+    assert statuses["generated_stale.py"] == "stale"
     assert graph == load_graph(tmp_path)
 
     code, _, body = get("/api/source?" + urlencode({"id": "with space.py::work#2"}))

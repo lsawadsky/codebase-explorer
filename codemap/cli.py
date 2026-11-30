@@ -7,7 +7,9 @@ from pathlib import Path
 import sys
 import webbrowser
 
-from codemap.graph import describe, describe_batch, find_node, load_graph, read_source, scan, status, todo
+from codemap.graph import (
+    describe, describe_batch, description_work_status, find_node, load_graph, read_source, scan, todo,
+)
 from codemap.server import make_server
 from codemap.tours import list_tours, remove_tour, save_tour, show_tour
 
@@ -44,8 +46,9 @@ def _scan(args):
     graph = scan(args.repo)
     _counts("Nodes", (node["kind"] for node in graph["nodes"]))
     _counts("Edges", (edge["kind"] for edge in graph["edges"]))
-    counts = Counter(map(status, graph["nodes"]))
-    print(f"Descriptions: missing={counts['missing']}, stale={counts['stale']}")
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    counts = Counter(description_work_status(node, nodes) for node in nodes.values())
+    print(f"Descriptions: missing={counts['missing']}, stale={counts['stale']}, optional={counts['optional']}")
     if tours := list_tours(args.repo, graph):
         stale = sum(tour["stale"] for tour in tours)
         missing = sum(tour["missing"] for tour in tours)

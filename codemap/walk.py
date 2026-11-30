@@ -7,7 +7,7 @@ from pathspec import GitIgnoreSpec
 
 
 SKIP_DIRS = {
-    ".git", ".codemap", "node_modules", ".venv", "venv", "__pycache__", "build", "dist",
+    ".git", ".codemap", "node_modules", ".venv", "venv", "__pycache__",
 }
 
 

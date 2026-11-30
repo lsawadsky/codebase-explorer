@@ -1,3 +1,4 @@
+from collections import Counter
 from contextlib import contextmanager
 from io import StringIO
 import json
@@ -37,7 +38,7 @@ def test_todo_lists_only_topmost_shallow_dirs_and_leaves_files_describable(tmp_p
     (tmp_path / "vendor" / "sdk.py").write_text("def sdk(): pass\n")
     (tmp_path / "vendor" / "shared" / "utils.py").write_text("def utils(): pass\n")
     assert main(["scan", str(tmp_path)]) == 0
-    capsys.readouterr()
+    assert "Descriptions: missing=5, stale=0, optional=4" in capsys.readouterr().out.splitlines()
     repo = ["--repo", str(tmp_path)]
 
     for mode in ("--by-file", "--by-depth"):
@@ -48,6 +49,15 @@ def test_todo_lists_only_topmost_shallow_dirs_and_leaves_files_describable(tmp_p
 
     assert main(["describe", *repo, "vendor/shared/utils.py", "Shared vendor utilities."]) == 0
     assert main(["describe", *repo, "vendor", "Third-party SDK."]) == 0
+    assert main(["describe", *repo, "main.py::run", "Run the program."]) == 0
+    (tmp_path / "main.py").write_text("def run(): return 1\n")
+    assert main(["scan", str(tmp_path)]) == 0
+    output = capsys.readouterr().out
+    assert main(["todo", *repo, "--json"]) == 0
+    counts = Counter(row["status"] for row in json.loads(capsys.readouterr().out))
+    assert counts == {"missing": 3, "stale": 1}
+    assert f"Descriptions: missing={counts['missing']}, stale={counts['stale']}, optional=4" in output.splitlines()
+
     assert main(["todo", *repo]) == 0
     assert all(not line.startswith("vendor") for line in capsys.readouterr().out.splitlines())
     assert main(["show", *repo, "vendor/shared/utils.py", "--json"]) == 0

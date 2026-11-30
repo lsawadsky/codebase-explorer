@@ -28,7 +28,8 @@ def test_walk_and_graph_schema(tmp_path):
     write(tmp_path, "src/.gitignore", "!keep.log\n/skip.py\nlocal_dir/\n")
     for path in (
         ".git", ".codemap/old.py", "src/node_modules/hidden.py", "venv/hidden.py",
-        "src/build/hidden.py", "hidden.log", "pruned/keep.py", "src/skip.py", "src/local_dir/hidden.py",
+        "src/.venv/hidden.py", "src/__pycache__/hidden.py", "hidden.log", "pruned/keep.py",
+        "src/skip.py", "src/local_dir/hidden.py",
         "src/keep.log", "src/sub/skip.py", "README.md",
     ):
         write(tmp_path, path, "")
@@ -51,6 +52,17 @@ def test_walk_and_graph_schema(tmp_path):
     assert nodes["README.md"]["language"] is None
     assert links(graph, "contains") == {(node["parent"], node["id"]) for node in graph["nodes"] if node["parent"]}
     assert [node["id"] for node in todo(graph)][-3:] == ["src/sub", "src", "."]
+
+
+def test_build_and_dist_are_scanned_unless_ignored(tmp_path):
+    write(tmp_path, ".gitignore", "/build/\n")
+    write(tmp_path, ".codemapignore", "/dist/\n")
+    for path in ("build/generated.py", "dist/generated.py", "tests/build/test_setup.py",
+                 "tests/dist/test_boot.py"):
+        write(tmp_path, path, "def check(): pass\n")
+
+    file_ids = {node["id"] for node in build_graph(tmp_path)["nodes"] if node["kind"] == "file"}
+    assert file_ids == {".gitignore", ".codemapignore", "tests/build/test_setup.py", "tests/dist/test_boot.py"}
 
 
 def test_gitignore_recursive_rules_allow_negating_descendants(tmp_path):
@@ -313,7 +325,7 @@ def test_cli_describe_rescan_todo_and_show(tmp_path, capsys, monkeypatch):
     write(tmp_path, "code.py", source)
     write(tmp_path, "long.txt", "line\n" * 401)
     assert main(["scan"]) == 0
-    assert "Descriptions: missing=5, stale=0" in capsys.readouterr().out
+    assert "Descriptions: missing=5, stale=0, optional=0" in capsys.readouterr().out
     graph = load_graph(Path("."))
     original_hash = index(graph)["code.py::parse"]["hash"]
     monkeypatch.setattr(sys, "stdin", StringIO("Parse a value.\n"))
@@ -325,7 +337,7 @@ def test_cli_describe_rescan_todo_and_show(tmp_path, capsys, monkeypatch):
 
     write(tmp_path, "code.py", source.replace("1", "2"))
     assert main(["scan", str(tmp_path)]) == 0
-    assert "Descriptions: missing=2, stale=1" in capsys.readouterr().out
+    assert "Descriptions: missing=2, stale=1, optional=0" in capsys.readouterr().out
     graph = load_graph(tmp_path)
     changed = index(graph)["code.py::parse"]
     assert changed["description"] == "Parse a value.\n"
