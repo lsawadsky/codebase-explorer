@@ -84,9 +84,42 @@ Shallow matching applies to each surviving file. Shallow files retain their node
 - `GET /api/graph`: the graph.json content, with every node gaining `"status": "ok" | "missing" | "stale"`.
 - `GET /api/source?id=<url-encoded id>`: returns `{"id", "path", "start", "end", "language", "text"}`. For dirs, it returns 404 JSON `{"error": ...}`.
 
+### Guided tours
+A tour is an ordered walk through the graph that teaches one thing, such as "architecture overview" or
+"how a request flows from X to Y". An agent writes it after the descriptions exist. Tours live in
+`.codemap/tours/<slug>.json`, where slug matches `[a-z0-9][a-z0-9-]*`:
+```json
+{
+  "slug": "architecture",
+  "title": "Architecture overview",
+  "summary": "One paragraph: what you'll understand after this tour and who it's for.",
+  "created_at": "<ISO-8601>", "updated_at": "<ISO-8601>",
+  "steps": [
+    {
+      "node": "<node id>",
+      "title": "Short step heading",
+      "body": "1-6 sentences of plain prose (inline `code` allowed) on why this node matters here and how it connects to the previous step.",
+      "lines": [12, 30],
+      "hash": "<the node's hash when the step was saved>"
+    }
+  ]
+}
+```
+- `lines` is optional, null or `[start, end]`: file-relative, 1-based, inclusive, and within the node's span. It marks the part of the source the step is about.
+- Step status: `ok`; `stale` when the node's current hash differs from the step's `hash`; `missing` when the node id no longer exists.
+- CLI:
+  - `codemap tour list [--repo .] [--json]`: one line per tour with slug, title, step count, and counts of stale and missing steps.
+  - `codemap tour show SLUG [--repo .] [--json]`: the tour, with each step's status and the node's current description.
+  - `codemap tour save [--repo .]`: reads one tour JSON object on stdin. It validates the slug, that steps are non-empty, that every node id exists and every `lines` range is valid, then stamps each step's `hash` and `created_at`/`updated_at` (keeping `created_at` when overwriting). Invalid input exits 1 with every problem listed, and nothing is written.
+  - `codemap tour rm SLUG [--repo .]`
+  - `codemap scan` adds one line `Tours: N (S stale steps, M missing steps)` when tours exist.
+- HTTP:
+  - `GET /api/tours`: `[{"slug", "title", "summary", "steps": <count>, "stale": n, "missing": n}]`
+  - `GET /api/tours/<slug>`: the tour, with every step gaining `"status"`. An unknown slug returns 404 JSON.
+- Viewer: a "Tours" menu, then tour mode. Each step expands the node's ancestors, selects and centres the node, and shows "step k/n", the title, the body and a stale/missing note. The source view highlights and scrolls to `lines`. Prev/next buttons and ←/→ keys move between steps, and Esc leaves the tour. Deep link: `#tour=<slug>&step=<k>` (k is 1-based).
+
 ## Open for later
 
-- Learning features: personal notes per node, guided tours, quizzes.
+- Learning features: personal notes per node, quizzes.
 - More languages.
 - Obsidian vault export.
-- Viewer: deep-linking to a node (`#id` in the URL).
