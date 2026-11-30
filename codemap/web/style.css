@@ -656,8 +656,9 @@ html, body {
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.45;
-  overflow-x: auto;
-  white-space: pre;
+  flex-shrink: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: var(--text);
 }
 
