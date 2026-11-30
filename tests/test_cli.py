@@ -9,6 +9,53 @@ from codemap import graph
 from codemap.cli import main
 
 
+def test_scan_ranks_subtrees_and_skips_dominant_child_wrappers(tmp_path, capsys):
+    files = {
+        "wrapper/vendor/sdk.py": 7, "wrapper/notes.txt": 0,
+        "balanced/a/one.py": 4, "balanced/b/two.py": 3,
+    }
+    files.update({f"extra{i:02}/notes.txt": 0 for i in range(9)})
+    for path, symbols in files.items():
+        file = tmp_path / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("".join(f"def work{i}(): pass\n" for i in range(symbols)))
+
+    assert main(["scan", str(tmp_path)]) == 0
+    output = capsys.readouterr().out
+    _, hint = output.split("Largest subtrees (descendant nodes):\n")
+    assert hint.splitlines() == [
+        "  11\tbalanced", "  8\twrapper/vendor", "  5\tbalanced/a", "  4\tbalanced/b",
+        *(f"  1\textra{i:02}" for i in range(6)),
+    ]
+
+
+def test_todo_lists_only_topmost_shallow_dirs_and_leaves_files_describable(tmp_path, capsys):
+    (tmp_path / ".codemapshallow").write_text("/vendor/\n/generated.py\n")
+    (tmp_path / "main.py").write_text("def run(): pass\n")
+    (tmp_path / "generated.py").write_text("def work(): pass\n")
+    (tmp_path / "vendor" / "shared").mkdir(parents=True)
+    (tmp_path / "vendor" / "sdk.py").write_text("def sdk(): pass\n")
+    (tmp_path / "vendor" / "shared" / "utils.py").write_text("def utils(): pass\n")
+    assert main(["scan", str(tmp_path)]) == 0
+    capsys.readouterr()
+    repo = ["--repo", str(tmp_path)]
+
+    for mode in ("--by-file", "--by-depth"):
+        assert main(["todo", *repo, mode, "--json"]) == 0
+        assert {row["id"] for row in json.loads(capsys.readouterr().out)} == {
+            ".", ".codemapshallow", "main.py", "main.py::run", "vendor",
+        }
+
+    assert main(["describe", *repo, "vendor/shared/utils.py", "Shared vendor utilities."]) == 0
+    assert main(["describe", *repo, "vendor", "Third-party SDK."]) == 0
+    assert main(["todo", *repo]) == 0
+    assert all(not line.startswith("vendor") for line in capsys.readouterr().out.splitlines())
+    assert main(["show", *repo, "vendor/shared/utils.py", "--json"]) == 0
+    node = json.loads(capsys.readouterr().out)["node"]
+    assert node["shallow"] is True
+    assert node["description"] == "Shared vendor utilities."
+
+
 def test_todo_orders_file_groups_and_preserves_depth_mode(tmp_path, capsys):
     deep_dir = tmp_path / "z" / "sub"
     deep_dir.mkdir(parents=True)

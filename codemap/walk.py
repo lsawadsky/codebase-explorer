@@ -22,14 +22,20 @@ def _ignore_pattern(line: str) -> str:
     return line
 
 
+def read_path_spec(path: Path) -> GitIgnoreSpec | None:
+    """Read gitignore syntax from a regular, non-symlink rule file."""
+    if not path.is_symlink() and path.is_file():
+        with path.open(encoding="utf-8", errors="surrogateescape") as lines:
+            return GitIgnoreSpec.from_lines(_ignore_pattern(line) for line in lines)
+    return None
+
+
 def walk_files(repo: Path) -> Iterator[Path]:
     """Yield relative paths to regular files in deterministic order."""
+    codemap_ignore = read_path_spec(repo / ".codemapignore")
 
     def visit(directory: Path, rules: tuple[tuple[Path, GitIgnoreSpec], ...]) -> Iterator[Path]:
-        ignore_file = repo / directory / ".gitignore"
-        if not ignore_file.is_symlink() and ignore_file.is_file():
-            with ignore_file.open(encoding="utf-8", errors="surrogateescape") as lines:
-                spec = GitIgnoreSpec.from_lines(_ignore_pattern(line) for line in lines)
+        if (spec := read_path_spec(repo / directory / ".gitignore")) is not None:
             rules = (*rules, (directory, spec))
 
         for entry in sorted((repo / directory).iterdir()):
@@ -41,10 +47,13 @@ def walk_files(repo: Path) -> Iterator[Path]:
                 continue
 
             relative = directory / entry.name
+            suffix = "/" if is_dir else ""
+            if codemap_ignore is not None and codemap_ignore.match_file(relative.as_posix() + suffix):
+                continue
             ignored = False
             for base, spec in rules:
                 candidate = relative.relative_to(base).as_posix()
-                match = spec.check_file(candidate + ("/" if is_dir else ""))
+                match = spec.check_file(candidate + suffix)
                 if match.include is not None:
                     ignored = match.include
             if ignored:

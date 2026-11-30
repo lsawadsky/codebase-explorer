@@ -11,7 +11,7 @@ import posixpath
 from tempfile import NamedTemporaryFile
 
 from codemap.extract import Import, extract
-from codemap.walk import walk_files
+from codemap.walk import read_path_spec, walk_files
 
 
 GRAPH_PATH = Path(".codemap/graph.json")
@@ -24,11 +24,12 @@ def _source_lines(source: bytes) -> list[bytes]:
     return [line + b"\n" for line in lines[:-1]] + ([lines[-1]] if lines[-1] else [])
 
 
-def _node(node_id, kind, name, path, parent, digest, language=None, span=None, signature=None):
+def _node(node_id, kind, name, path, parent, digest, language=None, span=None, signature=None,
+          *, shallow=None):
     return {
         "id": node_id, "kind": kind, "name": name, "path": path, "language": language,
         "span": list(span) if span else None, "parent": parent, "hash": digest,
-        "description": None, "described_hash": None, "signature": signature,
+        "description": None, "described_hash": None, "signature": signature, "shallow": shallow,
     }
 
 
@@ -152,6 +153,7 @@ def _call_links(nodes, symbols, method_owners, bases, module_bindings):
 def build_graph(repo: Path, previous: dict | None = None) -> dict:
     """Build a fresh graph, carrying descriptions forward by node ID."""
     repo = repo.resolve()
+    shallow_spec = read_path_spec(repo / ".codemapshallow")
     nodes = {".": _node(".", "dir", repo.name, ".", None, None)}
     children = defaultdict(list)
     imports = {}
@@ -171,13 +173,17 @@ def build_graph(repo: Path, previous: dict | None = None) -> dict:
             if directory_id not in nodes:
                 add(_node(directory_id, "dir", directory.name, directory_id, directory.parent.as_posix(), None))
 
+        shallow = shallow_spec is not None and shallow_spec.match_file(path)
         source = (repo / relative).read_bytes()
-        lines = _source_lines(source)
-        result = extract(relative, source)
+        result = extract(relative, source, shallow=shallow)
+        line_count = source.count(b"\n") + (not source.endswith(b"\n"))
         add(_node(path, "file", relative.name, path, relative.parent.as_posix(),
-                  sha1(source).hexdigest(), result.language, (1, max(1, len(lines)))))
+                  sha1(source).hexdigest(), result.language, (1, line_count), shallow=shallow))
         imports[path] = result.imports
+        if not result.symbols:
+            continue
 
+        lines = _source_lines(source)
         occurrences = Counter()
         symbol_ids = {}
         scopes = {}
@@ -219,12 +225,17 @@ def build_graph(repo: Path, previous: dict | None = None) -> dict:
             if len(cpp_types[scope]) == 1:
                 method_owners[symbol_id] = cpp_types[scope][0]
 
+    # Directories were inserted before their descendants, so compute flags bottom-up.
+    for node in reversed(nodes.values()):
+        if node["kind"] == "dir":
+            ids = children[node["id"]]
+            node["shallow"] = bool(ids) and all(nodes[child]["shallow"] for child in ids)
+            child_ids = "\n".join(sorted(ids))
+            node["hash"] = sha1(child_ids.encode("utf-8", errors="surrogateescape")).hexdigest()
+
     edges = []
     old_nodes = {node["id"]: node for node in previous["nodes"]} if previous else {}
     for node_id, node in nodes.items():
-        if node["kind"] == "dir":
-            ids = "\n".join(sorted(children[node_id]))
-            node["hash"] = sha1(ids.encode("utf-8", errors="surrogateescape")).hexdigest()
         if node_id in old_nodes:
             for field in ("description", "described_hash"):
                 node[field] = old_nodes[node_id][field]
@@ -365,7 +376,14 @@ def todo(graph: dict, *, by_file: bool = True) -> list[dict]:
         group = {"file": 1, "dir": 2}.get(node["kind"], 0)
         return group, -depth, node_id
 
-    pending = (node for node in nodes.values() if status(node) != "ok")
+    def needs_description(node):
+        if node.get("shallow"):
+            parent = nodes.get(node["parent"])
+            if node["kind"] != "dir" or (parent and parent.get("shallow")):
+                return False
+        return status(node) != "ok"
+
+    pending = filter(needs_description, nodes.values())
     return [{"id": node["id"], "kind": node["kind"], "status": status(node)}
             for node in sorted(pending, key=order)]
 

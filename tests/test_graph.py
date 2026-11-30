@@ -42,8 +42,9 @@ def test_walk_and_graph_schema(tmp_path):
                           "src/keep.log", "src/sub", "src/sub/skip.py"}
     assert set(nodes["."]) == {
         "id", "kind", "name", "path", "language", "span", "parent", "hash", "description",
-        "described_hash", "signature",
+        "described_hash", "signature", "shallow",
     }
+    assert all(node["shallow"] is False for node in nodes.values())
     assert nodes["."]["span"] is nodes["."]["parent"] is nodes["."]["language"] is None
     assert nodes["."]["hash"] == sha1(b".gitignore\nREADME.md\nsrc").hexdigest()
     assert nodes["README.md"]["span"] == [1, 1]
@@ -61,6 +62,69 @@ def test_gitignore_recursive_rules_allow_negating_descendants(tmp_path):
         write(tmp_path, path, "")
     file_ids = {node["id"] for node in build_graph(tmp_path)["nodes"] if node["kind"] == "file"}
     assert file_ids == {".gitignore", "ignored/keep.py", "ignored/sub/keep.py", "directories/keep.py"}
+
+
+def test_codemapignore_uses_root_rules_alongside_gitignore(tmp_path):
+    write(tmp_path, ".codemapignore", "/generated/\n/cache/**\n!/cache/keep.py\n*.map\n!git-only.py\n")
+    write(tmp_path, ".gitignore", "git-only.py\n")
+    write(tmp_path, "src/.gitignore", "!trace.map\n")
+    write(tmp_path, "src/.codemapignore", "/generated/\n")
+    write(tmp_path, "app.py", "import generated.drop\nimport cache.keep\n")
+    for path in ("generated/drop.py", "cache/drop.py", "cache/sub/drop.py", "cache/keep.py",
+                 "src/generated/keep.py", "src/trace.map", "git-only.py"):
+        write(tmp_path, path, "def helper(): pass\n")
+
+    graph = build_graph(tmp_path)
+    nodes = index(graph)
+    assert {node["id"] for node in nodes.values() if node["kind"] == "dir"} == {
+        ".", "cache", "src", "src/generated",
+    }
+    assert {node["id"] for node in nodes.values() if node["kind"] == "file"} == {
+        ".codemapignore", ".gitignore", "app.py", "cache/keep.py", "src/.codemapignore",
+        "src/.gitignore", "src/generated/keep.py",
+    }
+    assert links(graph, "imports") == {("app.py", "cache/keep.py")}
+
+
+def test_shallow_files_keep_imports_and_omit_symbols_and_symbol_links(tmp_path):
+    write(tmp_path, "app.py", "import vendor.sdk as sdk\n"
+                              "class App(sdk.SDK):\n    def run(self): sdk.work()\n")
+    write(tmp_path, "vendor/sdk.py", "class SDK: pass\ndef work():\n    import app\n")
+    write(tmp_path, "vendor/owned.py", "def maintain(): pass\n")
+    write(tmp_path, "main.cpp", '#include "vendor/native/sdk.h"\n'
+                               "struct Worker : Native { void run() { native(); } };\n")
+    write(tmp_path, "vendor/native/sdk.h", '#ifdef FEATURE\n#include "config.h"\n#endif\n'
+                                           "class Native {};\nvoid native();\n")
+    write(tmp_path, "vendor/native/config.h", "")
+    write(tmp_path, "vendor/native/README.txt", "SDK notes\n")
+    full = build_graph(tmp_path)
+    full_nodes = index(full)
+    assert links(full, "calls") == {("app.py::App.run", "vendor/sdk.py::work"),
+                                    ("main.cpp::Worker.run", "vendor/native/sdk.h::native")}
+    assert links(full, "inherits") == {("app.py::App", "vendor/sdk.py::SDK"),
+                                       ("main.cpp::Worker", "vendor/native/sdk.h::Native")}
+
+    write(tmp_path, ".codemapshallow", "/vendor/\n!/vendor/owned.py\n")
+    shallow = build_graph(tmp_path)
+    nodes = index(shallow)
+    assert {node_id for node_id, node in nodes.items() if node["shallow"]} == {
+        "vendor/sdk.py", "vendor/native", "vendor/native/sdk.h", "vendor/native/config.h",
+        "vendor/native/README.txt",
+    }
+    assert nodes["vendor"]["shallow"] is False
+    assert nodes["vendor/owned.py"]["shallow"] is False
+    assert nodes["vendor/owned.py::maintain"]["shallow"] is None
+    assert {node["id"] for node in nodes.values() if node["kind"] not in {"file", "dir"}} == {
+        "app.py::App", "app.py::App.run", "main.cpp::Worker", "main.cpp::Worker.run", "vendor/owned.py::maintain",
+    }
+    for path in ("vendor/sdk.py", "vendor/native/sdk.h", "vendor/native/config.h", "vendor/native/README.txt"):
+        for field in ("language", "span", "hash"):
+            assert nodes[path][field] == full_nodes[path][field]
+    assert links(shallow, "imports") == links(full, "imports") == {
+        ("app.py", "vendor/sdk.py"), ("vendor/sdk.py", "app.py"), ("main.cpp", "vendor/native/sdk.h"),
+        ("vendor/native/sdk.h", "vendor/native/config.h"),
+    }
+    assert not links(shallow, "calls") and not links(shallow, "inherits")
 
 
 def test_python_symbols_and_links(tmp_path):

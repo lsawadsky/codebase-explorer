@@ -24,6 +24,7 @@ CPP_SYNTAX = {
 }
 TYPE_KINDS = {"class_specifier": "class", "struct_specifier": "struct", "enum_specifier": "enum"}
 CALLABLE_KINDS = {"function", "method"}
+PYTHON_IMPORT_KINDS = {"import_statement", "import_from_statement"}
 
 
 @dataclass(frozen=True)
@@ -160,8 +161,8 @@ def _cpp_callable(declarator: Node) -> tuple[str, ...]:
     return ()
 
 
-def extract(path: Path, source: bytes) -> Extraction:
-    """Parse a supported file and preserve source ordering and lexical ownership."""
+def extract(path: Path, source: bytes, *, shallow: bool = False) -> Extraction:
+    """Parse a supported file, collecting only imports in shallow mode."""
     suffix = path.suffix.lower()
     language = LANGUAGES.get(suffix)
     if language is None:
@@ -169,9 +170,9 @@ def extract(path: Path, source: bytes) -> Extraction:
     if suffix == ".h":
         cpp_root = Parser(_language("cpp")).parse(source).root_node
         if any(_is_cpp_syntax(node) for node in _descendants(cpp_root)):
-            return _Extractor("cpp", source).run(cpp_root)
+            return _Extractor("cpp", source).run(cpp_root, shallow=shallow)
     tree = Parser(_language(language)).parse(source)
-    return _Extractor(language, source).run(tree.root_node)
+    return _Extractor(language, source).run(tree.root_node, shallow=shallow)
 
 
 def _is_cpp_syntax(node: Node) -> bool:
@@ -185,9 +186,33 @@ class _Extractor:
         self.result = Extraction(language)
         self.source = source
 
-    def run(self, root: Node) -> Extraction:
-        self.visit(root, None)
+    def run(self, root: Node, *, shallow: bool) -> Extraction:
+        if shallow:
+            kinds = PYTHON_IMPORT_KINDS if self.result.language == "python" else {"preproc_include"}
+            for node in _descendants(root):
+                if node.type in kinds:
+                    self.record_import(node)
+        else:
+            self.visit(root, None)
         return self.result
+
+    def record_import(self, node: Node):
+        if node.type == "preproc_include":
+            path = node.child_by_field_name("path")
+            if path and path.type == "string_literal":
+                self.result.imports.append(Import(_text(path)[1:-1]))
+            return
+
+        module = node.child_by_field_name("module_name")
+        names = node.children_by_field_name("name")
+        for name in names:
+            alias = name.child_by_field_name("alias")
+            alias_name = _text(alias) if alias else None
+            imported = _import_name(name)
+            ref = Import(_import_name(module), imported, alias_name) if module else Import(imported, alias=alias_name)
+            self.result.imports.append(ref)
+        if module and not names:
+            self.result.imports.append(Import(_import_name(module), "*"))
 
     def add(self, node: Node, kind: str, parts: tuple[str, ...], parent: Symbol | None,
             wrapper: Node | None = None, signature_end: int | None = None) -> Symbol:
@@ -257,17 +282,8 @@ class _Extractor:
                 if bases:
                     enclosing.bases = [name for base in bases.named_children if (name := _simple_name(base))]
                 parent = enclosing
-        elif node.type in {"import_statement", "import_from_statement"}:
-            module = node.child_by_field_name("module_name")
-            names = node.children_by_field_name("name")
-            for name in names:
-                alias = name.child_by_field_name("alias")
-                alias_name = _text(alias) if alias else None
-                imported = _import_name(name)
-                ref = Import(_import_name(module), imported, alias_name) if module else Import(imported, alias=alias_name)
-                self.result.imports.append(ref)
-            if module and not names:
-                self.result.imports.append(Import(_import_name(module), "*"))
+        elif node.type in PYTHON_IMPORT_KINDS:
+            self.record_import(node)
         elif node.type == "call":
             self.record_call(node, parent)
         self.children(node, parent)
@@ -308,9 +324,7 @@ class _Extractor:
                     if node.type == "function_definition":
                         parent = symbol
         elif node.type == "preproc_include":
-            path = node.child_by_field_name("path")
-            if path and path.type == "string_literal":
-                self.result.imports.append(Import(_text(path)[1:-1]))
+            self.record_import(node)
         elif node.type == "call_expression":
             self.record_call(node, parent)
         self.children(node, parent)

@@ -1,25 +1,34 @@
 ---
 name: codemap
-description: Map a codebase into an explorable, annotated graph with the `codemap` CLI by scanning its structure and writing a short description for every directory, file, class and function. Use when asked to map, annotate, document or "codemap" a repository, to refresh stale codemap descriptions after code changes, or to open the codemap viewer.
+description: Map a codebase into an explorable, annotated graph with the `codemap` CLI by scanning its structure and writing short descriptions for the nodes in the work list. Use when asked to map, annotate, document or "codemap" a repository, to refresh stale codemap descriptions after code changes, or to open the codemap viewer.
 ---
 
 # Mapping a codebase with codemap
 
 `codemap` extracts a graph of the repo: directories → files → classes/functions, plus import, call and
-inheritance links. Your job is to give every node a description that helps a newcomer learn the
+inheritance links. Your job is to describe the nodes in `codemap todo` to help a newcomer learn the
 codebase. People read these descriptions in a graph viewer, so each one has to make sense on its own.
 
 ## Workflow
 
-1. **Scan:** `codemap scan <repo>`. This writes `<repo>/.codemap/graph.json` and keeps existing
-   descriptions. Run it again whenever the code has changed.
-2. **Get the work list.** Run `codemap todo --repo <repo>`. By default it groups `missing` and `stale`
+### Step 0: scope
+
+Run `codemap scan <repo>` to write `<repo>/.codemap/graph.json`. Review the largest-subtree hint and
+the directory names in the graph. Add gitignore-style patterns to the repo-root `.codemapshallow`
+for clearly vendored, generated or third-party code. Add patterns to `.codemapignore` for noise
+such as build outputs. Ask the user about code with unclear ownership before classifying it. Keep
+existing rules and rescan with `codemap scan <repo>` before annotating. Scans carry existing
+descriptions forward and should be repeated after code changes.
+
+### Annotation
+
+1. **Get the work list.** Run `codemap todo --repo <repo>`. By default it groups `missing` and `stale`
    nodes by file, with children before parents. It lists directories after the file groups.
-3. **Read each file once.** Run `codemap show <file-id> --repo <repo>`, then use
+2. **Read each file once.** Run `codemap show <file-id> --repo <repo>`, then use
    `codemap show <file-id> --repo <repo> --lines 401-800` and subsequent ranges if the source is capped.
    Use the source and symbol IDs from `todo` to draft the pending symbol descriptions in order.
    If the file itself is pending, draft its description last so it can summarise its symbols.
-4. **Save each file's descriptions together.** Submit one JSON line per pending symbol and include
+3. **Save each file's descriptions together.** Submit one JSON line per pending symbol and include
    the file description in the same batch if needed. For example, for `parser.py`:
 
    ```sh
@@ -29,9 +38,11 @@ codebase. People read these descriptions in a graph viewer, so each one has to m
    EOF
    ```
 
-5. **Describe the directories.** Follow the order from `todo`. Use `codemap show <dir-id> --repo <repo>`
+4. **Describe the directories.** Follow the order from `todo`. Use `codemap show <dir-id> --repo <repo>`
    to read the child descriptions, then run `codemap describe <dir-id> "<text>" --repo <repo>`.
-6. **Check your work.** Rerun `codemap todo --repo <repo>` until it is empty. Open the viewer with
+   For a shallow dir, write one description of the subtree's role using its names and known project
+   context. Leave its nested dirs and files out of the annotation pass.
+5. **Check your work.** Rerun `codemap todo --repo <repo>` until it is empty. Open the viewer with
    `codemap serve --repo <repo>` at http://127.0.0.1:8765.
 
 ## What a good description says
@@ -61,5 +72,3 @@ Rules:
 
 - For stale nodes, revise the old description. `show` lists descriptions for immediate children.
   Look up nested symbol descriptions by ID in `.codemap/graph.json` if needed.
-- Skip nothing. Generated or vendored files still get one line such as "Generated protobuf
-  bindings; do not edit."

@@ -17,12 +17,38 @@ def _counts(label, values):
     print(f"{label}: {sum(counts.values())}" + (f" ({details})" if details else ""))
 
 
+def _largest_subtrees(nodes):
+    """Rank directories by descendants, skipping wrappers around one dominant directory."""
+    sizes = Counter(node["path"] for node in nodes if node["kind"] != "dir")
+    largest_child = Counter()
+    candidates = []
+    # Scans insert each directory before its files and subdirectories.
+    for node in reversed(nodes):
+        parent = node["parent"]
+        path = node["id"]
+        if node["kind"] == "file":
+            sizes[parent] += sizes[path]
+            continue
+        if node["kind"] != "dir" or parent is None:
+            continue
+        count = sizes[path]
+        if largest_child[path] * 10 < count * 9:
+            candidates.append((path, count))
+        sizes[parent] += count + 1
+        largest_child[parent] = max(largest_child[parent], count + 1)
+    return sorted(candidates, key=lambda item: (-item[1], item[0]))[:10]
+
+
 def _scan(args):
     graph = scan(args.repo)
     _counts("Nodes", (node["kind"] for node in graph["nodes"]))
     _counts("Edges", (edge["kind"] for edge in graph["edges"]))
     counts = Counter(map(status, graph["nodes"]))
     print(f"Descriptions: missing={counts['missing']}, stale={counts['stale']}")
+    if largest := _largest_subtrees(graph["nodes"]):
+        print("Largest subtrees (descendant nodes):")
+        for path, count in largest:
+            print(f"  {count}\t{path}")
 
 
 def _todo(args):
