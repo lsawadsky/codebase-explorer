@@ -131,6 +131,21 @@ A tour is an ordered walk through the graph that teaches one thing, such as "arc
   - `GET /api/tours/<slug>`: the tour, with every step gaining `"status"`. An unknown slug returns 404 JSON.
 - Viewer: a "Tours" menu, then tour mode. Each step expands the node's ancestors, selects and centres the node, and shows "step k/n", the title, the body and a stale/missing note. The source view highlights and scrolls to `lines`. Prev/next buttons and ←/→ keys move between steps, and Esc leaves the tour. Deep link: `#tour=<slug>&step=<k>` (k is 1-based).
 
+#### Architecture tours (chapters, coverage, trail)
+An architecture tour is the one tour that walks the *whole* system top-down, so a newcomer leaves with a
+picture of how everything fits together.
+- Tour field `kind`: `"architecture" | "flow" | "guide"`. It is optional and defaults to `"guide"`. A repo should have at most one architecture tour; `tour save` warns when there are more.
+- Step field `chapter` (optional string): consecutive steps with the same chapter form a chapter, and chapters are ordered by first appearance. Architecture tours must give every step a chapter.
+- Coverage (architecture tours): the *coverable* nodes are every non-shallow dir, plus every non-shallow file that has symbols or is a top-level doc/config file directly in a dir the tour visits. A dir is covered only if a step targets it. A file is covered if a step targets it or one of its symbols.
+  - `codemap tour coverage SLUG [--repo] [--json]` prints `covered/total (pct)` and lists uncovered ids, dirs first.
+  - `tour save` prints the coverage line for architecture tours. Low coverage is a warning, not an error.
+- `tour list` shows each tour's kind. `GET /api/tours` items gain `kind`. `GET /api/tours/<slug>` gains `chapters: [{"title", "start": <1-based step>, "count"}]` and, for architecture tours, `coverage: {"covered", "total", "uncovered": [ids]}`.
+- Viewer:
+  - The Tours menu lists architecture tours first, with an "Architecture" label.
+  - The tour card shows the chapter title and "Chapter i of m". A contents list lets you jump to any chapter.
+  - **Trail:** nodes visited so far in the current tour get a highlight ring, and their ancestors stay expanded, so the graph grows as you go. A path line connects consecutive steps' nodes.
+  - On the last step, a "See the whole picture" action expands every node the tour visited, fits the view, and keeps the trail visible.
+
 ## Open for later
 
 - Learning features: personal notes per node, quizzes.
