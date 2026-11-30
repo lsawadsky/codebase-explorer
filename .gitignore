@@ -5,3 +5,4 @@ dist/
 .pytest_cache/
 .codemap/
 node_modules/
+.claude/scheduled_tasks.lock

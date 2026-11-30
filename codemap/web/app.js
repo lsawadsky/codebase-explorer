@@ -530,10 +530,12 @@ function drawNode(node, ctx, globalScale) {
   if (node.status === "missing") {
     ctx.beginPath();
     ctx.arc(node.x, node.y, r + 1.1, 0, Math.PI * 2);
-    ctx.setLineDash([2.5, 2]);
+    ctx.setLineDash([1.5, 2]);
+    ctx.globalAlpha = 0.55;
     ctx.strokeStyle = pal.ringMissing;
-    ctx.lineWidth = 1.15;
+    ctx.lineWidth = 0.7;
     ctx.stroke();
+    ctx.globalAlpha = 1;
     ctx.setLineDash([]);
   } else if (node.status === "stale") {
     ctx.beginPath();
@@ -640,6 +642,13 @@ function initForceGraph() {
     .linkDirectionalArrowRelPos(0.92)
     .linkDirectionalArrowColor(getLinkColor)
     .cooldownTicks(160)
+    .onEngineStop(() => {
+      // Fit once after the first layout settles; later re-layouts keep the user's view.
+      if (!state.didInitialFit && state.graph) {
+        state.didInitialFit = true;
+        state.graph.zoomToFit(400, 60);
+      }
+    })
     .onNodeHover((node) => {
       const nextId = node ? node.id : null;
       if (nextId !== state.hoveredId) {
